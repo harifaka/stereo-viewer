@@ -1,6 +1,6 @@
 # NVIDIA GPU override. Requires the NVIDIA Container Toolkit (Linux) or
 # Docker Desktop with WSL2 GPU support (Windows).
-#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d --build
+#   docker compose -f docker-compose.stereo.yml -f docker-compose.gpu.yml up -d --build
 services:
   stereo_app:
     build:

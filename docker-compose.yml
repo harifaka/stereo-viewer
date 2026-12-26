@@ -1,14 +1,50 @@
+name: ${COMPOSE_PROJECT_NAME:-stereo-viewer}
+
 services:
-  stereo_app:
-    build: .
-    ports:
-      - "5000:5000"
-    privileged: true
+  stereo-viewer:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ${IMAGE_TAG:-stereo-viewer:local}
+    container_name: ${CONTAINER_NAME:-stereo-viewer}
+    restart: unless-stopped
+
     environment:
-      CAMERA_SETTINGS_PATH: /app/config/cameras.json
-      TAPNET_CHECKPOINT: /app/models/tapir_checkpoint.pt
-      OPENCV_VIDEOIO_PRIORITY_OBSENSOR: 0
-    volumes:
-      - "./camera-config:/app/config"
-      # Place a TAPIR / BootsTAPIR PyTorch checkpoint here as tapir_checkpoint.pt.
-      - "./models:/app/models"
+      PORT: ${PORT:-8088}
+      BIND_ADDR: 0.0.0.0
+      CAM_BACKEND_HOST: ${CAM_BACKEND_HOST:-100.100.53.30}
+      CAM_INVENTORY_URL: ${CAM_INVENTORY_URL:-http://100.100.53.30:8079/cameras.json}
+      CAM_BASE_PORTS: ${CAM_BASE_PORTS:-8080,8081,8082,8083}
+
+    ports:
+      # Direct access is strictly on the Tailscale IP, never 0.0.0.0.
+      - "${BIND_IP:-100.100.53.30}:${PORT:-8088}:${PORT:-8088}"
+
+    expose:
+      - "${PORT:-8088}"
+
+    networks:
+      - traefik
+
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: "${PROXY_NETWORK:-traefik-public}"
+      traefik.http.routers.stereo-viewer.rule: "Host(`${STEREO_DOMAIN:-stereo.tizedes.com}`)"
+      traefik.http.routers.stereo-viewer.entrypoints: "${TRAEFIK_ENTRYPOINT:-websecure}"
+      traefik.http.routers.stereo-viewer.tls: "true"
+      traefik.http.routers.stereo-viewer.tls.certresolver: "${CERT_RESOLVER:-letsencrypt}"
+      traefik.http.routers.stereo-viewer.service: "stereo-viewer"
+      traefik.http.services.stereo-viewer.loadbalancer.server.port: "${PORT:-8088}"
+      # Unbuffered MJPEG proxy: flush every upstream chunk immediately.
+      traefik.http.services.stereo-viewer.loadbalancer.responseforwarding.flushinterval: "-1"
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  traefik:
+    external: true
+    name: ${PROXY_NETWORK:-traefik-public}
