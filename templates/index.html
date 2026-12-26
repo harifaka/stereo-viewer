@@ -212,7 +212,7 @@
                 <div class="title-block"><div class="section-kicker" data-i18n="captureDisparity">Capture / disparity</div><h2 data-i18n="stereoMonitor">Stereo monitor</h2></div>
                 <div class="control-bar">
                     <div class="control-group">
-                        <label class="select-wrap" for="stereoCaptureSource"><span data-i18n="captureSource">Source</span><select id="stereoCaptureSource" aria-label="Camera source" data-i18n-aria="cameraSource"><option value="browser" data-i18n="browserCameras">Browser cameras</option><option value="docker" data-i18n="dockerCameras">Docker / Linux devices</option></select></label>
+                        <label class="select-wrap" for="stereoCaptureSource"><span data-i18n="captureSource">Source</span><select id="stereoCaptureSource" aria-label="Camera source" data-i18n-aria="cameraSource"><option value="browser" data-i18n="browserCameras">Browser cameras</option><option value="docker" data-i18n="dockerCameras">Docker / Linux devices</option><option value="webcam" data-i18n="webcamCameras">Dual webcam (HIL)</option></select></label>
                         <label class="select-wrap" for="leftCamera"><span data-i18n="left">Left</span><select id="leftCamera" aria-label="Left camera" data-i18n-aria="leftCamera"></select></label>
                         <label class="select-wrap" for="rightCamera"><span data-i18n="right">Right</span><select id="rightCamera" aria-label="Right camera" data-i18n-aria="rightCamera"></select></label>
                         <button class="icon-button ghost" id="refreshCameraList" type="button" aria-label="Refresh cameras" data-i18n-aria="refreshCameras" title="Refresh cameras" data-i18n-title="refreshCameras">
@@ -228,6 +228,18 @@
                     </div>
                 </div>
             </div>
+            <section class="webcam-connector" id="webcamConnector" aria-label="Dual live webcam source" data-i18n-aria="webcamConnectorLabel" style="margin:0 0 14px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--panel, rgba(255,255,255,.03));display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;">
+                <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
+                    <strong data-i18n="webcamConnectorTitle">Dual live webcam source</strong>
+                    <span id="webcamConnectorStatus" style="opacity:.82;font-size:.86em;">Not loaded</span>
+                </div>
+                <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+                    <button class="action-button" id="swapWebcamCameras" type="button" data-i18n="swapLeftRight">Swap L/R</button>
+                    <button class="action-button" id="captureWebcamPair" type="button" data-i18n="captureFramePair">Capture frame pair</button>
+                    <a class="action-button" id="openWebcamTuning" href="#" target="_blank" rel="noopener" data-i18n="openWebcamTuning">Open webcam tuning</a>
+                </div>
+                <p id="webcamConnectorNote" data-i18n="webcamConnectorHint" style="flex-basis:100%;margin:0;opacity:.78;font-size:.84em;">Discover cameras from the configured webcam backend, choose Left/Right, then connect.</p>
+            </section>
             <section class="workbench" aria-label="Stereo camera feeds and depth output" data-i18n-aria="workbenchLabel">
                 <div class="sources">
                     <article class="panel">
@@ -401,6 +413,11 @@
         const leftCamera = document.getElementById('leftCamera');
         const rightCamera = document.getElementById('rightCamera');
         const stereoCaptureSource = document.getElementById('stereoCaptureSource');
+        const webcamConnectorStatus = document.getElementById('webcamConnectorStatus');
+        const webcamConnectorNote = document.getElementById('webcamConnectorNote');
+        const swapWebcamCameras = document.getElementById('swapWebcamCameras');
+        const captureWebcamPair = document.getElementById('captureWebcamPair');
+        const openWebcamTuning = document.getElementById('openWebcamTuning');
         const toggleCapture = document.getElementById('toggleCapture');
         const refreshCameraList = document.getElementById('refreshCameraList');
         const advancedSettings = document.getElementById('advancedSettings');
@@ -439,7 +456,8 @@
             captureDisparity: ['Capture / disparity', 'Felvétel / parallaxis'], stereoMonitor: ['Stereo monitor', 'Sztereó monitor'], refreshCameras: ['Refresh cameras', 'Kamerák frissítése'], detailedSettings: ['Detailed settings', 'Részletes beállítások'],
             settingsTooltip: ['Tune stereo matching to improve depth-map detail, reduce noise, or adjust the color palette.', 'A sztereó illesztés finomhangolása a részletesebb mélységtérképért, a zaj csökkentéséért vagy a színpaletta módosításáért.'],
             left: ['Left', 'Bal'], right: ['Right', 'Jobb'], leftCamera: ['Left camera', 'Bal kamera'], rightCamera: ['Right camera', 'Jobb kamera'], connectCameras: ['Connect cameras', 'Kamerák csatlakoztatása'],
-            captureSource: ['Source', 'Forrás'], cameraSource: ['Camera source', 'Kamera forrása'], browserCameras: ['Browser cameras', 'Böngészőkamerák'], dockerCameras: ['Docker / Linux devices', 'Docker / Linux eszközök'], dockerCameraInput: ['Docker camera input', 'Docker kamera-bemenet'],
+            captureSource: ['Source', 'Forrás'], cameraSource: ['Camera source', 'Kamera forrása'], browserCameras: ['Browser cameras', 'Böngészőkamerák'], dockerCameras: ['Docker / Linux devices', 'Docker / Linux eszközök'], webcamCameras: ['Dual webcam (HIL)', 'Dupla webkamera (HIL)'], dockerCameraInput: ['Docker camera input', 'Docker kamera-bemenet'],
+            webcamConnectorLabel: ['Dual live webcam source', 'Dupla élő webkamera-forrás'], webcamConnectorTitle: ['Dual live webcam source', 'Dupla élő webkamera-forrás'], webcamConnectorHint: ['Discover cameras from the configured webcam backend, choose Left/Right, then connect.', 'Kamerák felderítése a beállított webkamera-backendről, Bal/Jobb kiválasztása, majd csatlakozás.'], webcamConnectorReady: ['{count} webcam(s) discovered from {source}; Left={left}, Right={right}.', '{count} webkamera felderítve innen: {source}; Bal={left}, Jobb={right}.'], webcamConnectorUnavailable: ['Webcam backend unavailable: {message}', 'A webkamera-backend nem érhető el: {message}'], webcamNoCameras: ['No webcam cameras discovered from the configured backend.', 'Nem található webkamera a beállított backendről.'], webcamNeedsTwo: ['At least two webcam feeds are required for stereo mode.', 'A sztereó módhoz legalább két webkamera-kép szükséges.'], swapLeftRight: ['Swap L/R', 'Bal/Jobb csere'], captureFramePair: ['Capture frame pair', 'Kép-pár rögzítése'], openWebcamTuning: ['Open webcam tuning', 'Webkamera hangolás'], webcamPairCaptured: ['Live webcam frame pair processed into the depth pipeline.', 'Az élő webkamera kép-pár feldolgozása a mélység-pipeline-ba.'], webcamPairFailed: ['Frame-pair capture failed: {message}', 'A kép-pár rögzítése nem sikerült: {message}'], webcamStreamError: ['Webcam stream failed: {message}', 'A webkamera-stream hibája: {message}'],
             workbenchLabel: ['Stereo camera feeds and depth output', 'Sztereó kameraképek és mélységtérkép'], leftCameraLabel: ['Left camera', 'Bal kamera'], rightCameraLabel: ['Right camera', 'Jobb kamera'],
             openLeftFullscreen: ['Open left camera full screen', 'Bal kamera megnyitása teljes képernyőn'], openRightFullscreen: ['Open right camera full screen', 'Jobb kamera megnyitása teljes képernyőn'], openFullscreen: ['Open full screen', 'Teljes képernyő megnyitása'],
             awaitingCamera: ['Awaiting camera', 'Várakozás a kamerára'], connectBeginCapture: ['Connect to begin capture', 'Csatlakozz a felvétel indításához'], disparityMap: ['Disparity map', 'Parallaxis-térkép'], disparityAlt: ['Live color-coded stereo disparity map', 'Valós idejű, színkódolt sztereó parallaxis-térkép'],
@@ -502,7 +520,11 @@
         let streams = [];
         let capturing = false;
         let dockerCapturing = false;
-        let captureSource = localStorage.getItem('stereoCameraSource') === 'docker' ? 'docker' : 'browser';
+        let webcamCapturing = false;
+        let webcamConfig = null;
+        let webcamCameras = [];
+        const savedSource = localStorage.getItem('stereoCameraSource');
+        let captureSource = savedSource === 'docker' || savedSource === 'webcam' ? savedSource : 'browser';
         const stereoCameraClientId = crypto.randomUUID
             ? crypto.randomUUID()
             : `stereo-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -668,8 +690,99 @@
             if (!cameras.length) throw new Error('Enable at least two cameras in Camera settings for Docker capture.');
         }
 
+        function webcamCameraLabel(camera) {
+            const base = camera.label || camera.id || 'cam';
+            const details = [camera.model, camera.by_path && camera.by_path !== 'none' ? camera.by_path : ''].filter(Boolean).join(' · ');
+            return details ? `${base} · ${details}` : base;
+        }
+
+        function fillWebcamCameraLists(cameras) {
+            const previous = [leftCamera.value, rightCamera.value];
+            const configuredLeft = webcamConfig?.left || '';
+            const configuredRight = webcamConfig?.right || '';
+            [leftCamera, rightCamera].forEach((select, index) => {
+                select.replaceChildren();
+                cameras.forEach(camera => {
+                    const option = document.createElement('option');
+                    option.value = camera.id;
+                    option.textContent = webcamCameraLabel(camera);
+                    select.append(option);
+                });
+                const wanted = [configuredLeft, configuredRight][index];
+                if (cameras.some(camera => camera.id === previous[index])) select.value = previous[index];
+                else if (cameras.some(camera => camera.id === wanted)) select.value = wanted;
+                else if (cameras.length) select.selectedIndex = Math.min(index, cameras.length - 1);
+                select.disabled = cameras.length === 0;
+            });
+        }
+
+        function updateWebcamConnectorStatus() {
+            if (!webcamConfig) return;
+            if (!webcamCameras.length) {
+                webcamConnectorStatus.textContent = webcamConfig.error
+                    ? translate('webcamConnectorUnavailable', { message: webcamConfig.error })
+                    : translate('webcamNoCameras');
+            } else {
+                webcamConnectorStatus.textContent = translate('webcamConnectorReady', {
+                    count: webcamCameras.length,
+                    source: webcamConfig.source || webcamConfig.publicUrl || '',
+                    left: leftCamera.value || webcamConfig.left,
+                    right: rightCamera.value || webcamConfig.right
+                });
+            }
+            if (webcamConnectorNote) {
+                webcamConnectorNote.dataset.i18n = 'webcamConnectorHint';
+                webcamConnectorNote.textContent = translate('webcamConnectorHint');
+            }
+        }
+
+        async function loadWebcamCameras() {
+            const config = await fetchJson('/api/webcam/config');
+            webcamConfig = config;
+            webcamCameras = config.cameras || [];
+            const publicUrl = config.publicUrl || config.baseUrl || '';
+            if (publicUrl) {
+                openWebcamTuning.href = publicUrl;
+                openWebcamTuning.style.display = '';
+            } else {
+                openWebcamTuning.href = '#';
+                openWebcamTuning.style.display = 'none';
+            }
+            fillWebcamCameraLists(webcamCameras);
+            updateWebcamConnectorStatus();
+            if (!webcamCameras.length) {
+                if (config.error) throw new Error(translate('webcamConnectorUnavailable', { message: config.error }));
+                throw new Error(translate('webcamNoCameras'));
+            }
+            if (!capturing) {
+                if (webcamCameras.length < 2) setNotice('webcamNeedsTwo');
+                else setNotice('chooseCameras');
+            }
+        }
+
+        async function initWebcamConfig() {
+            try {
+                const config = await fetchJson('/api/webcam/config');
+                webcamConfig = config;
+                webcamCameras = config.cameras || [];
+                const publicUrl = config.publicUrl || config.baseUrl || '';
+                if (publicUrl) {
+                    openWebcamTuning.href = publicUrl;
+                    openWebcamTuning.style.display = '';
+                } else {
+                    openWebcamTuning.style.display = 'none';
+                }
+                if (!savedSource && config.configured && webcamCameras.length >= 2) {
+                    captureSource = 'webcam';
+                    stereoCaptureSource.value = 'webcam';
+                }
+            } catch (error) {
+                console.warn('[Stereo Lab] Could not load webcam config:', error);
+            }
+        }
+
         function cameraFrame(side) {
-            if (captureSource === 'docker') return side === 'left' ? leftDockerImage : rightDockerImage;
+            if (captureSource === 'docker' || captureSource === 'webcam') return side === 'left' ? leftDockerImage : rightDockerImage;
             return side === 'left' ? leftVideo : rightVideo;
         }
 
@@ -876,6 +989,10 @@
         }
 
         async function refreshCameras() {
+            if (captureSource === 'webcam') {
+                await loadWebcamCameras();
+                return;
+            }
             if (captureSource === 'docker') {
                 await loadDockerCameras();
                 return;
@@ -935,6 +1052,7 @@
 
         function stopCapture() {
             capturing = false;
+            webcamCapturing = false;
             document.getElementById('captureCalibration').disabled = true;
             stopSettingsPreview();
             streams.forEach(stream => stream.getTracks().forEach(track => track.stop()));
@@ -1654,8 +1772,23 @@
                 await new Promise(resolve => setTimeout(resolve, 100));
             }
             if (!image.naturalWidth) {
-                throw new Error('Docker camera did not produce a frame within 45 seconds. Check its /dev/video index and connection.');
+                throw new Error('Camera stream did not produce a frame within 45 seconds. Check the selected source and connection.');
             }
+        }
+
+        async function startWebcamCapture() {
+            const leftCam = leftCamera.value;
+            const rightCam = rightCamera.value;
+            if (!leftCam || !rightCam || leftCam === rightCam) throw new Error(translate('webcamNeedsTwo'));
+            const stamp = Date.now();
+            leftDockerImage.src = `/api/webcam/${encodeURIComponent(leftCam)}/stream?start=${stamp}`;
+            rightDockerImage.src = `/api/webcam/${encodeURIComponent(rightCam)}/stream?start=${stamp}`;
+            await Promise.all([leftDockerImage, rightDockerImage].map(waitForDockerFrame));
+            leftDockerImage.hidden = false;
+            rightDockerImage.hidden = false;
+            leftVideo.hidden = true;
+            rightVideo.hidden = true;
+            webcamCapturing = true;
         }
 
         async function startDockerCapture() {
@@ -1701,7 +1834,9 @@
             }
             let leftStream = null;
             let rightStream = null;
-            if (captureSource === 'docker') {
+            if (captureSource === 'webcam') {
+                await startWebcamCapture();
+            } else if (captureSource === 'docker') {
                 await startDockerCapture();
             } else {
                 leftStream = await openCamera(leftCamera.value, leftName);
@@ -1867,7 +2002,7 @@
         measurementOverlay.addEventListener('dblclick', () => toggleFullscreen(measurementOverlay));
         stereoCaptureSource.value = captureSource;
         stereoCaptureSource.addEventListener('change', async () => {
-            if (capturing || dockerCapturing) stopCapture();
+            if (capturing || dockerCapturing || webcamCapturing) stopCapture();
             captureSource = stereoCaptureSource.value;
             localStorage.setItem('stereoCameraSource', captureSource);
             leftVideo.hidden = true;
@@ -1878,6 +2013,72 @@
                 await refreshCameras();
             } catch (error) {
                 setNotice(error.message);
+            }
+        });
+        swapWebcamCameras.addEventListener('click', async () => {
+            const previousLeft = leftCamera.value;
+            leftCamera.value = rightCamera.value;
+            rightCamera.value = previousLeft;
+            updateWebcamConnectorStatus();
+            if (captureSource !== 'webcam') return;
+            if (webcamCapturing) {
+                try {
+                    const stamp = Date.now();
+                    leftDockerImage.src = `/api/webcam/${encodeURIComponent(leftCamera.value)}/stream?start=${stamp}`;
+                    rightDockerImage.src = `/api/webcam/${encodeURIComponent(rightCamera.value)}/stream?start=${stamp}`;
+                    await Promise.all([waitForDockerFrame(leftDockerImage), waitForDockerFrame(rightDockerImage)]);
+                } catch (error) {
+                    setNotice('webcamStreamError', { message: error.message });
+                }
+            }
+        });
+        leftCamera.addEventListener('change', updateWebcamConnectorStatus);
+        rightCamera.addEventListener('change', updateWebcamConnectorStatus);
+        captureWebcamPair.addEventListener('click', async () => {
+            const button = captureWebcamPair;
+            button.disabled = true;
+            try {
+                if (!webcamCameras.length) await loadWebcamCameras();
+                const leftCam = leftCamera.value;
+                const rightCam = rightCamera.value;
+                if (!leftCam || !rightCam || leftCam === rightCam) throw new Error(translate('webcamNeedsTwo'));
+                const stamp = Date.now();
+                const [leftResponse, rightResponse] = await Promise.all([
+                    fetch(`/api/webcam/${encodeURIComponent(leftCam)}/snapshot?t=${stamp}`, { cache: 'no-store' }),
+                    fetch(`/api/webcam/${encodeURIComponent(rightCam)}/snapshot?t=${stamp}`, { cache: 'no-store' })
+                ]);
+                if (!leftResponse.ok || !rightResponse.ok) throw new Error(translate('webcamNeedsTwo'));
+                const [leftBlob, rightBlob] = await Promise.all([leftResponse.blob(), rightResponse.blob()]);
+                const form = new FormData();
+                form.append('left', leftBlob, 'left.jpg');
+                form.append('right', rightBlob, 'right.jpg');
+                if (selectedMeasurement) {
+                    form.append('measureX', selectedMeasurement.x);
+                    form.append('measureY', selectedMeasurement.y);
+                }
+                const response = await fetch('/api/disparity', { method: 'POST', body: form });
+                if (!response.ok) {
+                    const result = await response.json();
+                    throw new Error(result.error || translate('processingFailed'));
+                }
+                const poseHeader = response.headers.get('X-Pose-Data');
+                renderPoseOverlays(poseHeader ? JSON.parse(poseHeader) : null);
+                const detectionHeader = response.headers.get('X-Detection-Data');
+                renderDetectionOverlays(detectionHeader ? JSON.parse(detectionHeader) : null);
+                const temporalHeader = response.headers.get('X-Temporal-Data');
+                temporalReadout.textContent = describeTemporalData(temporalHeader ? JSON.parse(temporalHeader) : null);
+                const imageUrl = URL.createObjectURL(await response.blob());
+                depthImage.src = imageUrl;
+                depthImage.hidden = false;
+                measurementOverlay.hidden = false;
+                depthPlaceholder.hidden = true;
+                if (previousImageUrl) URL.revokeObjectURL(previousImageUrl);
+                previousImageUrl = imageUrl;
+                setNotice('webcamPairCaptured');
+            } catch (error) {
+                setNotice('webcamPairFailed', { message: error.message });
+            } finally {
+                button.disabled = false;
             }
         });
         document.addEventListener('camera-settings-saved', async event => {
@@ -2139,15 +2340,22 @@
             setNotice(error.message);
         });
         refreshCameraList.disabled = true;
-        refreshCameras().catch(error => {
-            reportDiagnostic('camera_initialization_failed', {
-                errorName: error.name,
-                errorMessage: error.message
+        initWebcamConfig().catch(() => {}).finally(() => {
+            refreshCameras().catch(error => {
+                reportDiagnostic('camera_initialization_failed', {
+                    errorName: error.name,
+                    errorMessage: error.message
+                });
+                setStatus('error', 'cameraAccessUnavailable');
+                setNotice(error.message);
+            }).finally(() => {
+                refreshCameraList.disabled = capturing;
+                if (captureSource === 'webcam' && webcamCameras.length >= 2 && !capturing) {
+                    setTimeout(() => {
+                        if (!capturing) toggleCapture.click();
+                    }, 250);
+                }
             });
-            setStatus('error', 'cameraAccessUnavailable');
-            setNotice(error.message);
-        }).finally(() => {
-            refreshCameraList.disabled = capturing;
         });
         window.addEventListener('pagehide', stopCapture);
     </script>

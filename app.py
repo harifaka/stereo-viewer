@@ -8,12 +8,13 @@ from io import BytesIO
 from pathlib import Path
 from threading import Condition, Event, Lock, Thread
 
-from flask import Flask, render_template, Response, request, jsonify, send_file, redirect, url_for
+from flask import Flask, render_template, Response, request, jsonify, send_file, redirect, url_for, stream_with_context
 import cv2
 import numpy as np
 import multiview
 import stereo_extras
 import temporal
+import webcam_source
 from reportlab.lib.units import mm
 from reportlab.pdfgen import canvas
 
@@ -2094,5 +2095,80 @@ def charuco_board_png():
     )
 
 
+@app.route('/healthz')
+def healthz():
+    return Response('ok\n', mimetype='text/plain')
+
+
+@app.route('/api/webcam/config')
+def webcam_config_endpoint():
+    return jsonify(webcam_source.webcam_status())
+
+
+@app.route('/api/webcam/calibration')
+def webcam_calibration_endpoint():
+    payload, source, error = webcam_source.fetch_calibration()
+    if payload is None:
+        return jsonify({'error': error or 'Webcam calibration unavailable.', 'source': source}), 502
+    return jsonify(payload), 200, {'X-Webcam-Source': source or ''}
+
+
+@app.route('/api/webcam/<camera>/stream')
+def webcam_stream_proxy(camera):
+    if not webcam_source.valid_camera_name(camera):
+        return jsonify({'error': 'Invalid camera name.'}), 400
+    try:
+        upstream = webcam_source.open_stream(camera, 'stream')
+    except Exception as error:
+        return jsonify({'error': f'Webcam stream unavailable: {error}'}), 502
+    content_type = upstream.headers.get('Content-Type', 'multipart/x-mixed-replace')
+
+    def generate():
+        try:
+            while True:
+                chunk = upstream.read1(8192) if hasattr(upstream, 'read1') else upstream.read(8192)
+                if not chunk:
+                    break
+                yield chunk
+        except Exception:
+            pass
+        finally:
+            upstream.close()
+
+    return Response(
+        stream_with_context(generate()),
+        content_type=content_type,
+        headers={'Cache-Control': 'no-store'},
+    )
+
+
+@app.route('/api/webcam/<camera>/snapshot')
+def webcam_snapshot_proxy(camera):
+    if not webcam_source.valid_camera_name(camera):
+        return jsonify({'error': 'Invalid camera name.'}), 400
+    try:
+        data, content_type = webcam_source.fetch_snapshot(camera)
+    except Exception as error:
+        return jsonify({'error': f'Webcam snapshot unavailable: {error}'}), 502
+    return Response(data, content_type=content_type or 'image/jpeg', headers={'Cache-Control': 'no-store'})
+
+
+@app.route('/api/webcam/<camera>/state')
+def webcam_state_proxy(camera):
+    if not webcam_source.valid_camera_name(camera):
+        return jsonify({'error': 'Invalid camera name.'}), 400
+    try:
+        upstream = webcam_source.open_stream(camera, 'state')
+        try:
+            data = upstream.read(512 * 1024)
+            content_type = upstream.headers.get('Content-Type', 'application/json')
+        finally:
+            upstream.close()
+    except Exception as error:
+        return jsonify({'error': f'Webcam state unavailable: {error}'}), 502
+    return Response(data, content_type=content_type or 'application/json', headers={'Cache-Control': 'no-store'})
+
+
 if __name__ == '__main__':
-    app.run(host='0.0.0.0', port=5000, threaded=True)
+    app_port = int(os.environ.get('PORT', '5000'))
+    app.run(host='0.0.0.0', port=app_port, threaded=True)
