@@ -13,6 +13,7 @@ from flask import Flask, render_template, Response, request, jsonify, send_file,
 import cv2
 import numpy as np
 import calibration_pipeline as calibration
+import feature_calibration
 import multiview
 import stereo_extras
 import temporal
@@ -50,6 +51,8 @@ calibration_state = {
     'charuco_params': dict(calibration.DEFAULT_CHARUCO_PARAMS),
     'next_view_id': 1,
     'generation': 0,
+    'feature_frames': [],
+    'feature_last_pair': None,
 }
 pose_settings_lock = Lock()
 pose_model_lock = Lock()
@@ -524,10 +527,32 @@ def validate_calibration_params(data, current_params):
 def estimate_point(disparity_map, x, y, active, params):
     if not active or active['image_size'] != (disparity_map.shape[1], disparity_map.shape[0]):
         return None, 'Calibrate this camera resolution before measuring distance.'
-    if not active.get('metric', True):
-        return None, 'Feature alignment estimates relative disparity only; checkerboard calibration is required for metric distance.'
     if x < 0 or y < 0 or x >= disparity_map.shape[1] or y >= disparity_map.shape[0]:
         return None, 'Selected point is outside the disparity image.'
+    if not active.get('metric', True):
+        override = active.get('scale_override')
+        if not isinstance(override, dict) or not override.get('applied', True):
+            return None, 'Feature alignment estimates relative disparity only; apply a known-distance scale override or use metric calibration for point distance.'
+        region = disparity_map[max(0, y - 2):y + 3, max(0, x - 2):x + 3]
+        relative = region - float(params['minDisparity'])
+        valid = relative[np.isfinite(relative) & (relative > 0.05)]
+        if valid.size < 3:
+            return None, 'No reliable stereo match at this point.'
+        relative_disparity = float(np.median(valid))
+        constant = float(override.get('constant', 0.0) or 0.0)
+        if not math.isfinite(constant) or constant <= 0:
+            return None, 'The known-distance scale override is invalid. Apply it again.'
+        distance_m = constant / relative_disparity
+        if not math.isfinite(distance_m) or distance_m <= 0:
+            return None, 'No reliable distance could be calculated at this point.'
+        return {
+            'x': x,
+            'y': y,
+            'disparity': round(relative_disparity, 2),
+            'relativeDisparity': round(relative_disparity, 2),
+            'distanceM': round(distance_m, 3),
+            'scaleOverride': True,
+        }, None
     region = disparity_map[max(0, y - 2):y + 3, max(0, x - 2):x + 3]
     valid = region[np.isfinite(region) & (region > params['minDisparity'])]
     if valid.size < 3:
@@ -738,6 +763,33 @@ def detect_objects(frame_left, disparity_map, active_calibration, params, option
     return result
 
 
+def feature_alignment_header(active, disparity_shift_px, anaglyph_shift_px, view):
+    if not active or active.get('metric') or active.get('parallax_shift_px') is None:
+        return None
+    rectification = active.get('rectification') or {}
+    refinement = active.get('vertical_refinement') or {}
+    inliers = int(active.get('inliers', 0) or 0)
+    return {
+        'verticalErrorPx': active.get('vertical_error_px'),
+        'verticalErrorP90Px': active.get('vertical_error_p90_px'),
+        'inlierCount': inliers,
+        'inliers': inliers,
+        'matchedFeatures': active.get('matched_features'),
+        'inlierRatio': active.get('inlier_ratio'),
+        'parallaxShiftPx': active.get('parallax_shift_px'),
+        'parallaxPercentile': active.get('parallax_percentile'),
+        'parallaxMedianPx': active.get('parallax_median_px'),
+        'framesUsed': active.get('frames_used'),
+        'swapSuggested': bool(active.get('swap_suggested')),
+        'scaleOverride': active.get('scale_override'),
+        'rectificationMethod': rectification.get('method'),
+        'refinementApplied': bool(refinement.get('applied')),
+        'appliedDisparityShiftPx': round(float(disparity_shift_px), 4),
+        'appliedAnaglyphShiftPx': round(float(anaglyph_shift_px), 4),
+        'view': view,
+    }
+
+
 def process_disparity(
     frame_left, frame_right, params, return_map=False, measurement_point=None,
     pose_options=None, live=False,
@@ -763,14 +815,45 @@ def process_disparity(
         view_options = {'view': 'disparity'}
         detection_options = None
 
+    feature_active = bool(
+        active_calibration and not active_calibration.get('metric')
+        and active_calibration.get('image_size') == (frame_left.shape[1], frame_left.shape[0])
+        and active_calibration.get('parallax_shift_px') is not None
+    )
+    feature_shift = 0.0
+    anaglyph_shift = 0.0
+    feature_calibration_info = None
+    if feature_active:
+        feature_shift = float(active_calibration.get('parallax_shift_px') or 0.0) - float(params['minDisparity'])
+        anaglyph_shift = float(
+            active_calibration.get('parallax_median_px', active_calibration.get('parallax_shift_px', 0.0)) or 0.0
+        )
+        feature_calibration_info = feature_alignment_header(
+            active_calibration, feature_shift, anaglyph_shift, view_options['view']
+        )
+
     try:
         gray_left = cv2.cvtColor(frame_left, cv2.COLOR_BGR2GRAY)
-        gray_right = cv2.cvtColor(frame_right, cv2.COLOR_BGR2GRAY)
+        base_right = frame_right
         temporal_data = None
         if temporal_options and temporal_options['autoCorrect']:
             with temporal_lock:
-                frame_right, gray_right = drift_corrector.correct(gray_left, gray_right, frame_right)
+                corrected_right, _ = drift_corrector.correct(
+                    gray_left, cv2.cvtColor(base_right, cv2.COLOR_BGR2GRAY), base_right
+                )
+                base_right = corrected_right
                 temporal_data = {'drift': drift_corrector.status()}
+        if feature_active:
+            disparity_right = feature_calibration.shift_right_frame(base_right, feature_shift)
+            if view_options['view'] == 'anaglyph':
+                render_right = feature_calibration.shift_right_frame(base_right, anaglyph_shift)
+            else:
+                render_right = disparity_right
+        else:
+            disparity_right = base_right
+            render_right = base_right
+        frame_right = disparity_right
+        gray_right = cv2.cvtColor(disparity_right, cv2.COLOR_BGR2GRAY)
         disparity_map, stereo_backend = compute_disparity(gray_left, gray_right, params)
         if return_map:
             return disparity_map
@@ -803,7 +886,7 @@ def process_disparity(
         if detection_options and detection_options['enabled']:
             detection_data = detect_objects(pose_frame_left, disparity_map, pose_calibration, params, detection_options)
 
-        output_image = render_output_view(frame_left, frame_right, disparity_map, params, view_options)
+        output_image = render_output_view(frame_left, render_right, disparity_map, params, view_options)
         encoded, buffer = cv2.imencode('.jpg', output_image)
         if not encoded:
             app.logger.error('disparity JPEG encoding failed')
@@ -815,6 +898,14 @@ def process_disparity(
     jpeg = buffer.tobytes()
     if live:
         stereo_output_hub.publish(jpeg)
+    if feature_calibration_info is not None:
+        if temporal_data is None:
+            temporal_data = {}
+        temporal_data['featureAlignment'] = feature_calibration_info
+        temporal_data['verticalErrorPx'] = feature_calibration_info['verticalErrorPx']
+        temporal_data['inlierCount'] = feature_calibration_info['inlierCount']
+        temporal_data['inliers'] = feature_calibration_info['inliers']
+        temporal_data['parallaxShiftPx'] = feature_calibration_info['parallaxShiftPx']
     headers = {'Cache-Control': 'no-store', 'X-Stereo-Backend': stereo_backend, 'X-Output-View': view_options['view']}
     if measurement_point is not None:
         headers['X-Measurement'] = json.dumps({
@@ -1124,6 +1215,7 @@ def calibration_status():
         active = calibration_state['active']
         captures = list(calibration_state['captures'])
         method = calibration_state['method']
+        feature_frame_count = len(calibration_state.get('feature_frames') or [])
         result = {
             'captures': len(captures),
             'requiredCaptures': CALIBRATION_VIEWS_REQUIRED,
@@ -1137,6 +1229,10 @@ def calibration_status():
                 CALIBRATION_VIEWS_REQUIRED,
             ),
             'views': calibration_views_summary(captures, active),
+            'featureFrames': feature_frame_count,
+            'featureFramesMin': feature_calibration.FEATURE_MIN_FRAMES,
+            'featureFramesMax': feature_calibration.FEATURE_MAX_FRAMES,
+            'featureFramesReady': feature_frame_count >= feature_calibration.FEATURE_MIN_FRAMES,
         }
         if calibration_state.get('last_error'):
             result['lastCalibrationError'] = calibration_state['last_error']
@@ -1188,9 +1284,30 @@ def calibration_status():
                         'dictionary': board_params.get('dictionary'),
                     })
             else:
+                inliers = int(active.get('inliers', 0) or 0)
+                parallax_percentile = active.get('parallax_percentile')
                 result.update({
-                    'matchedFeatures': active['matched_features'],
-                    'inliers': active['inliers'],
+                    'matchedFeatures': active.get('matched_features', 0),
+                    'inliers': inliers,
+                    'inlierCount': inliers,
+                    'inlierRatio': active.get('inlier_ratio'),
+                    'framesUsed': active.get('frames_used', 0),
+                    'verticalErrorPx': active.get('vertical_error_px'),
+                    'verticalErrorP90Px': active.get('vertical_error_p90_px'),
+                    'verticalErrorBeforePx': active.get('vertical_error_before_px'),
+                    'parallaxShiftPx': active.get('parallax_shift_px'),
+                    'parallaxPercentile': parallax_percentile,
+                    'parallaxMedianPx': active.get('parallax_median_px'),
+                    'parallaxStats': active.get('parallax_stats'),
+                    'swapSuggested': bool(active.get('swap_suggested')),
+                    'verticalRefinement': active.get('vertical_refinement'),
+                    'rectification': active.get('rectification'),
+                    'featureStats': active.get('feature_stats'),
+                    'frameMatches': active.get('frame_matches'),
+                    'scaleOverride': active.get('scale_override'),
+                    'scaleApplied': bool(active.get('scale_override')),
+                    'homographyLeft': np.asarray(active.get('homography_left')).round(6).tolist() if active.get('homography_left') is not None else None,
+                    'homographyRight': np.asarray(active.get('homography_right')).round(6).tolist() if active.get('homography_right') is not None else None,
                 })
         else:
             result['targetType'] = target_type
@@ -1199,72 +1316,100 @@ def calibration_status():
         return result
 
 
-def build_feature_rectification(frame_left, frame_right):
-    gray_left = cv2.cvtColor(frame_left, cv2.COLOR_BGR2GRAY)
-    gray_right = cv2.cvtColor(frame_right, cv2.COLOR_BGR2GRAY)
-    clahe = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(8, 8))
-    enhanced_left = clahe.apply(gray_left)
-    enhanced_right = clahe.apply(gray_right)
-    detector = cv2.SIFT_create(nfeatures=3000, contrastThreshold=0.01)
-    keypoints_left, descriptors_left = detector.detectAndCompute(enhanced_left, None)
-    keypoints_right, descriptors_right = detector.detectAndCompute(enhanced_right, None)
-    if descriptors_left is None or descriptors_right is None:
-        raise ValueError('Not enough image texture found. Improve the lighting or aim both cameras at a detailed scene.')
-
-    pairs = cv2.BFMatcher(cv2.NORM_L2).knnMatch(descriptors_left, descriptors_right, k=2)
-    matches = [
-        neighbors[0] for neighbors in pairs
-        if len(neighbors) == 2 and neighbors[0].distance < 0.75 * neighbors[1].distance
-    ]
-    if len(matches) < 20:
-        raise ValueError('Too few reliable features match between the cameras. Aim both cameras at a shared, detailed scene.')
-
-    points_left = np.float32([keypoints_left[match.queryIdx].pt for match in matches])
-    points_right = np.float32([keypoints_right[match.trainIdx].pt for match in matches])
-    height, width = frame_left.shape[:2]
-    fundamental, mask = cv2.findFundamentalMat(
-        points_left,
-        points_right,
-        cv2.FM_RANSAC,
-        max(1.0, width * 0.0015),
-        0.999,
-    )
-    if fundamental is None or mask is None:
-        raise ValueError('Could not estimate camera alignment. Try a brighter, more detailed shared scene.')
-    inliers = mask.ravel().astype(bool)
-    inlier_count = int(np.count_nonzero(inliers))
-    if inlier_count < 15 or inlier_count / len(matches) < 0.25:
-        raise ValueError('Feature matches were inconsistent. Keep both cameras fixed and capture a shared, detailed scene.')
-
-    rectified, homography_left, homography_right = cv2.stereoRectifyUncalibrated(
-        points_left[inliers],
-        points_right[inliers],
-        fundamental,
-        (width, height),
-    )
-    if not rectified:
-        raise ValueError('Could not rectify the camera pair from these feature matches.')
-
-    maps = []
-    for homography in (homography_left, homography_right):
-        if not np.isfinite(homography).all() or abs(np.linalg.det(homography)) < 1e-12:
-            raise ValueError('The estimated camera alignment is unstable. Capture another shared scene.')
-        map_x, map_y = cv2.initUndistortRectifyMap(
-            np.eye(3), np.zeros(5), homography, np.eye(3), (width, height), cv2.CV_32FC1
-        )
-        maps.append((map_x, map_y))
-
+def encode_feature_pair(frame_left, frame_right):
+    ok_left, buffer_left = cv2.imencode('.jpg', frame_left, [int(cv2.IMWRITE_JPEG_QUALITY), 94])
+    ok_right, buffer_right = cv2.imencode('.jpg', frame_right, [int(cv2.IMWRITE_JPEG_QUALITY), 94])
+    if not ok_left or not ok_right:
+        raise ValueError('Could not encode the stereo frame pair.')
     return {
-        'image_size': (width, height),
-        'map_left': maps[0],
-        'map_right': maps[1],
-        'point_transform_left': homography_left,
-        'point_transform_right': homography_right,
-        'q': None,
-        'metric': False,
-        'matched_features': len(matches),
-        'inliers': inlier_count,
+        'left': buffer_left.tobytes(),
+        'right': buffer_right.tobytes(),
+        'image_size': (frame_left.shape[1], frame_left.shape[0]),
     }
+
+
+def decode_feature_pair(pair):
+    left = cv2.imdecode(np.frombuffer(pair['left'], np.uint8), cv2.IMREAD_COLOR)
+    right = cv2.imdecode(np.frombuffer(pair['right'], np.uint8), cv2.IMREAD_COLOR)
+    if left is None or right is None:
+        raise ValueError('Could not decode a stored stereo frame pair.')
+    return left, right
+
+
+def parse_feature_calibration_params(source):
+    raw_percentile = form_value(
+        source, 'parallaxPercentile', 'parallax_percentile',
+        default=feature_calibration.DEFAULT_PARALLAX_PERCENTILE,
+    )
+    try:
+        percentile = float(raw_percentile)
+    except (TypeError, ValueError):
+        raise ValueError('Parallax percentile must be numeric.') from None
+    if not math.isfinite(percentile) or not 0.0 <= percentile <= 100.0:
+        raise ValueError('Parallax percentile must be between 0 and 100.')
+    known_distance_m = None
+    raw_known = form_value(source, 'knownDistanceM', 'known_distance_m', default=None)
+    if raw_known is not None:
+        try:
+            known_distance_m = float(raw_known)
+        except (TypeError, ValueError):
+            raise ValueError('Known distance must be numeric.') from None
+        if not math.isfinite(known_distance_m) or not 0.05 <= known_distance_m <= 1000.0:
+            raise ValueError('Known distance must be between 0.05 and 1000 metres.')
+    raw_x = form_value(source, 'measureX', 'scaleX', 'x', default=None)
+    raw_y = form_value(source, 'measureY', 'scaleY', 'y', default=None)
+    scale_point = None
+    if raw_x is not None or raw_y is not None:
+        if raw_x is None or raw_y is None:
+            raise ValueError('Scale reference point needs both X and Y coordinates.')
+        try:
+            point_x = float(raw_x)
+            point_y = float(raw_y)
+        except (TypeError, ValueError):
+            raise ValueError('Scale reference point coordinates must be numeric.') from None
+        if not math.isfinite(point_x) or not math.isfinite(point_y):
+            raise ValueError('Scale reference point coordinates must be finite.')
+        scale_point = (point_x, point_y)
+    return percentile, known_distance_m, scale_point
+
+
+def compute_feature_scale_override(active, frame_left, frame_right, params, known_distance_m, scale_point=None):
+    rect_left = cv2.remap(frame_left, active['map_left'][0], active['map_left'][1], cv2.INTER_LINEAR)
+    rect_right = cv2.remap(frame_right, active['map_right'][0], active['map_right'][1], cv2.INTER_LINEAR)
+    shift = float(active.get('parallax_shift_px', 0.0)) - float(params['minDisparity'])
+    rect_right = feature_calibration.shift_right_frame(rect_right, shift)
+    point = None
+    if scale_point is not None:
+        height, width = rect_left.shape[:2]
+        x = int(round(float(scale_point[0])))
+        y = int(round(float(scale_point[1])))
+        if x < 0 or y < 0 or x >= width or y >= height:
+            raise ValueError('Scale reference point is outside the image.')
+        point = (x, y)
+    gray_left = cv2.cvtColor(rect_left, cv2.COLOR_BGR2GRAY)
+    gray_right = cv2.cvtColor(rect_right, cv2.COLOR_BGR2GRAY)
+    disparity_map, _backend = compute_disparity(gray_left, gray_right, params)
+    return feature_calibration.scale_override_from_disparity(
+        disparity_map, params['minDisparity'], known_distance_m, point
+    )
+
+
+def build_feature_rectification(frame_left, frame_right, frames=None,
+                                parallax_percentile=feature_calibration.DEFAULT_PARALLAX_PERCENTILE,
+                                known_distance_m=None, scale_point=None):
+    frame_pairs = list(frames) if frames is not None else [(frame_left, frame_right)]
+    active = feature_calibration.calibrate_feature_frames(
+        frame_pairs, parallax_percentile=parallax_percentile, seed=42
+    )
+    if known_distance_m is not None:
+        with params_lock:
+            current_params = stereo_params.copy()
+        active['scale_override'] = compute_feature_scale_override(
+            active, frame_pairs[-1][0], frame_pairs[-1][1], current_params,
+            known_distance_m, scale_point,
+        )
+        active['scaleOverride'] = active['scale_override']
+    return active
 
 
 def calibration_object_points(columns, rows, square_size_mm):
@@ -1365,6 +1510,8 @@ def reset_calibration_state_locked():
         'max_skew_ms': 50.0,
         'charuco_params': dict(calibration.DEFAULT_CHARUCO_PARAMS),
         'next_view_id': 1,
+        'feature_frames': [],
+        'feature_last_pair': None,
     })
     calibration_state['generation'] = int(calibration_state.get('generation', 0)) + 1
 
@@ -1636,6 +1783,8 @@ def reset_board_if_changed_locked(method, board_params, image_size):
         calibration_state['captures'] = []
         calibration_state['active'] = None
         calibration_state['last_error'] = None
+        calibration_state['feature_frames'] = []
+        calibration_state['feature_last_pair'] = None
         calibration_state['generation'] = int(calibration_state.get('generation', 0)) + 1
 
 
@@ -1659,16 +1808,28 @@ def stereo_calibration():
         return jsonify({'error': 'Calibration method must be checkerboard, charuco, or feature.'}), 400
     if method == 'feature':
         try:
-            active = build_feature_rectification(frame_left, frame_right)
+            percentile, known_distance_m, scale_point = parse_feature_calibration_params(request.form)
+        except ValueError as error:
+            return jsonify({'error': str(error)}), 400
+        try:
+            active = build_feature_rectification(
+                frame_left, frame_right,
+                parallax_percentile=percentile,
+                known_distance_m=known_distance_m,
+                scale_point=scale_point,
+            )
+            stored_pair = encode_feature_pair(frame_left, frame_right)
         except (cv2.error, ValueError) as error:
             return jsonify({'error': str(error) or 'Feature-based calibration failed.'}), 422
         with calibration_lock:
             calibration_state.update({
                 'captures': [], 'board': None, 'active': active, 'method': 'feature',
-                'last_error': None,
+                'last_error': None, 'feature_frames': [], 'feature_last_pair': stored_pair,
             })
             calibration_state['generation'] = int(calibration_state.get('generation', 0)) + 1
-        return jsonify(calibration_status())
+        status = calibration_status()
+        status['accepted'] = True
+        return jsonify(status)
 
     image_size = (frame_left.shape[1], frame_left.shape[0])
     gray_left = cv2.cvtColor(frame_left, cv2.COLOR_BGR2GRAY)
@@ -1955,6 +2116,134 @@ def run_stereo_calibration():
     if error:
         status['calibrationError'] = error
         return jsonify(status), 422
+    return jsonify(status)
+
+
+@app.route('/api/stereo-calibration/feature/frame', methods=['POST'])
+def accumulate_feature_frame():
+    frame_left = decode_frame(request.files.get('left'))
+    frame_right = decode_frame(request.files.get('right'))
+    if frame_left is None or frame_right is None:
+        return jsonify({'error': 'Upload a valid image from each camera.'}), 400
+    if frame_left.shape[:2] != frame_right.shape[:2]:
+        return jsonify({'error': 'Both camera frames must have the same resolution.'}), 400
+    try:
+        pair = encode_feature_pair(frame_left, frame_right)
+    except ValueError as error:
+        return jsonify({'error': str(error)}), 400
+    with calibration_lock:
+        if len(calibration_state.get('feature_frames') or []) >= feature_calibration.FEATURE_MAX_FRAMES:
+            return jsonify({
+                'error': f"Maximum {feature_calibration.FEATURE_MAX_FRAMES} accumulated frames reached. Calibrate or clear the accumulated frames.",
+                'featureFrames': len(calibration_state.get('feature_frames') or []),
+            }), 409
+        calibration_state.setdefault('feature_frames', []).append(pair)
+        count = len(calibration_state['feature_frames'])
+    status = calibration_status()
+    status['accepted'] = True
+    status['featureFrameIndex'] = count
+    return jsonify(status)
+
+
+@app.route('/api/stereo-calibration/feature/frames', methods=['DELETE'])
+def clear_feature_frames():
+    with calibration_lock:
+        calibration_state['feature_frames'] = []
+    status = calibration_status()
+    status['cleared'] = True
+    return jsonify(status)
+
+
+@app.route('/api/stereo-calibration/feature/calibrate', methods=['POST'])
+def calibrate_accumulated_feature_frames():
+    source = request.get_json(silent=True) if request.is_json else request.form
+    source = source if isinstance(source, dict) else {}
+    try:
+        percentile, known_distance_m, scale_point = parse_feature_calibration_params(source)
+    except ValueError as error:
+        return jsonify({'error': str(error)}), 400
+    with calibration_lock:
+        stored_pairs = list(calibration_state.get('feature_frames') or [])
+    if len(stored_pairs) < feature_calibration.FEATURE_MIN_FRAMES:
+        return jsonify({
+            'error': f"Accumulate at least {feature_calibration.FEATURE_MIN_FRAMES} frames before running target-free calibration.",
+            'featureFrames': len(stored_pairs),
+            'featureFramesMin': feature_calibration.FEATURE_MIN_FRAMES,
+        }), 400
+    try:
+        frame_pairs = [decode_feature_pair(pair) for pair in stored_pairs]
+        active = build_feature_rectification(
+            None, None, frames=frame_pairs,
+            parallax_percentile=percentile,
+            known_distance_m=known_distance_m,
+            scale_point=scale_point,
+        )
+    except (cv2.error, ValueError) as error:
+        return jsonify({'error': str(error) or 'Feature-based calibration failed.'}), 422
+    with calibration_lock:
+        calibration_state.update({
+            'captures': [], 'board': None, 'active': active, 'method': 'feature',
+            'last_error': None, 'feature_frames': [], 'feature_last_pair': stored_pairs[-1],
+        })
+        calibration_state['generation'] = int(calibration_state.get('generation', 0)) + 1
+    status = calibration_status()
+    status['accepted'] = True
+    return jsonify(status)
+
+
+@app.route('/api/stereo-calibration/feature/scale', methods=['POST', 'DELETE'])
+def feature_scale_override():
+    if request.method == 'DELETE':
+        with calibration_lock:
+            active = calibration_state.get('active')
+            if not active or calibration_state.get('method') != 'feature':
+                return jsonify({'error': 'Run feature alignment before clearing a scale override.'}), 409
+            updated = dict(active)
+            updated['scale_override'] = None
+            updated['scaleOverride'] = None
+            calibration_state['active'] = updated
+            calibration_state['generation'] = int(calibration_state.get('generation', 0)) + 1
+        status = calibration_status()
+        status['scaleOverride'] = None
+        status['scaleApplied'] = False
+        return jsonify(status)
+    source = request.get_json(silent=True) if request.is_json else request.form
+    source = source if isinstance(source, dict) else {}
+    try:
+        _percentile, known_distance_m, scale_point = parse_feature_calibration_params(source)
+    except ValueError as error:
+        return jsonify({'error': str(error)}), 400
+    if known_distance_m is None:
+        return jsonify({'error': 'Known distance is required for the scale override.'}), 400
+    with calibration_lock:
+        active = calibration_state.get('active')
+        stored_pair = calibration_state.get('feature_last_pair')
+        method = calibration_state.get('method')
+    if not active or method != 'feature' or active.get('metric'):
+        return jsonify({'error': 'Run feature alignment before applying a known-distance scale.'}), 409
+    if not stored_pair:
+        return jsonify({'error': 'Recalibrate feature alignment before applying a known-distance scale.'}), 409
+    try:
+        frame_left, frame_right = decode_feature_pair(stored_pair)
+        with params_lock:
+            current_params = stereo_params.copy()
+        override = compute_feature_scale_override(
+            active, frame_left, frame_right, current_params,
+            known_distance_m, scale_point,
+        )
+    except ValueError as error:
+        return jsonify({'error': str(error)}), 422
+    with calibration_lock:
+        current = calibration_state.get('active')
+        if not current or calibration_state.get('method') != 'feature':
+            return jsonify({'error': 'Feature alignment changed while applying the scale; try again.'}), 409
+        updated = dict(current)
+        updated['scale_override'] = override
+        updated['scaleOverride'] = override
+        calibration_state['active'] = updated
+        calibration_state['generation'] = int(calibration_state.get('generation', 0)) + 1
+    status = calibration_status()
+    status['accepted'] = True
     return jsonify(status)
 
 

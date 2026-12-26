@@ -123,8 +123,14 @@
         .calibration-fields { display: grid; align-content: start; gap: 14px; }
         .calibration-fields label { display: grid; gap: 7px; color: var(--muted); font-size: 12px; font-weight: 550; }
         .calibration-fields [hidden], .board-fields[hidden] { display: none; }
-        .checkerboard-only[hidden], .charuco-only[hidden], .board-only[hidden] { display: none !important; }
+        .checkerboard-only[hidden], .charuco-only[hidden], .board-only[hidden], .feature-only[hidden] { display: none !important; }
         .board-fields { display: grid; gap: 14px; }
+        .feature-summary { display: grid; gap: 10px; padding: 14px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel-sunken); }
+        .feature-summary h4 { margin: 0; font-size: 12px; letter-spacing: .03em; text-transform: uppercase; color: var(--muted); }
+        .feature-summary ul { margin: 0; padding-left: 18px; display: grid; gap: 5px; color: var(--muted); font-size: 12px; line-height: 1.45; }
+        .calibration-warning { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border: 1px solid #fbbf2466; border-radius: var(--radius-sm); color: #fde68a; background: #3a2d0d; font-size: 12px; line-height: 1.45; }
+        .calibration-warning[hidden] { display: none; }
+        .calibration-warning .action-button { min-height: 30px; padding: 0 10px; font-size: 11px; }
         .calibration-fields input, .calibration-fields select { width: 100%; }
         .quality-pill { display: inline-flex; align-items: center; min-height: 20px; padding: 2px 8px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); background: var(--panel-sunken); font-size: 10px; font-weight: 700; letter-spacing: .4px; white-space: nowrap; }
         .quality-pill[data-level="green"] { border-color: #4ade8055; color: #b9f6ca; background: #12351d; }
@@ -419,7 +425,7 @@
             </section>
             <div class="calibration-fields">
                 <label for="calibrationMethod"><span data-i18n="calibrationMethodLabel">Calibration method</span><select id="calibrationMethod"><option value="checkerboard" data-i18n="checkerboardMetric">Checkerboard (metric distance)</option><option value="charuco" data-i18n="charucoMetric">ChArUco board (metric distance, phone-friendly)</option><option value="feature" data-i18n="featureAlignment">Feature alignment (no target)</option></select></label>
-                <p class="calibration-note" id="featureCalibrationNote" data-i18n="featureCalibrationNote">No target needed. Aim both cameras at the same detailed scene and keep the rig fixed. One paired capture estimates relative alignment, not real-world scale.</p>
+                <p class="calibration-note" id="featureCalibrationNote" data-i18n="featureCalibrationNote">No target needed. Align from one pair or accumulate 6–12 frames for stochastic target-free self-calibration with vertical/parallax compensation. Relative depth only unless a known-distance scale override is applied.</p>
             </div>
             <div class="calibration-hint-row board-only"><p class="calibration-hint-copy" data-i18n="boardHintTip">Drag a box around the entire board in either camera. The hint is optional and detection still searches the full image.</p><button class="action-button" id="clearBoardHints" type="button" data-i18n="clearBoardHints">Clear location hints</button></div>
             <div class="calibration-content">
@@ -437,16 +443,36 @@
                         <label for="charucoDictionary"><span data-i18n="charucoDictionary">ArUco dictionary</span><select id="charucoDictionary"><option value="DICT_4X4_50">DICT_4X4_50</option><option value="DICT_5X5_100">DICT_5X5_100</option><option value="DICT_6X6_250">DICT_6X6_250</option></select></label>
                     </div>
                     <label class="board-only" for="maxSkewMs"><span data-i18n="maxSkewMs">Max timestamp skew (ms)</span><input id="maxSkewMs" type="number" min="0" max="5000" step="1" value="50"></label>
+                    <div class="board-fields feature-only">
+                        <label for="featureParallaxPercentile"><span data-i18n="featureParallaxPercentile">Background parallax percentile</span><input id="featureParallaxPercentile" type="number" min="0" max="100" step="1" value="20"></label>
+                        <label for="featureFrameCount"><span data-i18n="featureFrameCount">Frames to accumulate</span><input id="featureFrameCount" type="number" min="6" max="12" step="1" value="8"></label>
+                        <label for="featureKnownDistanceM"><span data-i18n="featureKnownDistanceM">Scale by known distance (m)</span><input id="featureKnownDistanceM" type="number" min="0.05" max="1000" step="0.01"></label>
+                    </div>
                     <p class="calibration-note checkerboard-only" data-i18n="calibrationTargetTip">Print at actual size, or show the pattern full-screen on a phone. For a screen, measure one displayed square with a ruler and enter that real size.</p>
                     <p class="calibration-note charuco-only" data-i18n="charucoTargetTip">Partial board visibility is supported (6+ shared corners). The ChArUco preview has a white quiet zone of at least one square; use the display scale check before recording views.</p>
+                    <p class="calibration-note feature-only" data-i18n="featureScaleNote">Metric point distance stays locked for target-free alignment. Optional: select a point on the disparity map, enter its known distance, and apply the scale override.</p>
                     <div class="target-url board-only"><input id="mobileTargetUrl" aria-label="Phone target URL" data-i18n-aria="phoneTargetUrl" type="url" spellcheck="false"><button class="action-button" id="copyTargetUrl" type="button" data-i18n="copy">Copy</button></div>
                     <div class="calibration-actions board-only"><a class="action-button" id="openPhoneTarget" href="/calibration-target-view" target="_blank" rel="noopener" data-i18n="openTarget">Open target</a><a class="action-button" id="showOnPhoneTarget" href="/calibration-target-view" target="_blank" rel="noopener" data-i18n="showOnPhone">Show on phone / display</a><a class="action-button checkerboard-only" id="downloadTargetPdf" href="/calibration-target.pdf" download data-i18n="downloadPdf">Download PDF</a><button class="action-button" id="fullscreenTarget" type="button" data-i18n="fullscreenTarget">Full-screen target</button><button class="action-button checkerboard-only" id="printTarget" type="button" data-i18n="printTarget">Print target</button></div>
                     <p class="calibration-note board-only" data-i18n="phoneNetworkTip">For phone access, replace localhost with this PC's local network address, and keep both devices on the same Wi-Fi.</p>
                     <p class="calibration-status" id="calibrationStatus" role="status" data-i18n="calibrationNotStarted">No calibration views captured.</p>
                     <div class="calibration-metrics" id="calibrationMetrics" hidden></div>
                     <p class="settings-error" id="calibrationError" role="alert"></p>
-                    <div class="calibration-actions"><button class="action-button primary" id="captureCalibration" type="button" disabled data-i18n="captureBoardView">Capture board view</button><button class="action-button" id="inspectOutliers" type="button" data-i18n="inspectOutliers">Inspect / drop outlier frames</button><button class="action-button" id="resetCalibration" type="button" data-i18n="resetCalibration">Reset calibration</button></div>
-                    <section class="calibration-diversity" id="calibrationDiversity" aria-label="Pose diversity progress">
+                    <div class="calibration-actions"><button class="action-button primary" id="captureCalibration" type="button" disabled data-i18n="captureBoardView">Capture board view</button><button class="action-button board-only" id="inspectOutliers" type="button" data-i18n="inspectOutliers">Inspect / drop outlier frames</button><button class="action-button" id="resetCalibration" type="button" data-i18n="resetCalibration">Reset calibration</button></div>
+                    <div class="calibration-actions feature-only">
+                        <button class="action-button" id="accumulateFeature" type="button" disabled data-i18n="accumulateFrames">Accumulate frames (target-free)</button>
+                        <button class="action-button" id="addFeatureFrame" type="button" disabled data-i18n="addFeatureFrame">Add frame</button>
+                        <button class="action-button" id="calibrateFeatureFrames" type="button" disabled data-i18n="calibrateAccumulated">Calibrate accumulated frames</button>
+                    </div>
+                    <div class="calibration-actions feature-only">
+                        <button class="action-button" id="applyFeatureScale" type="button" disabled data-i18n="applyKnownScale">Apply scale override</button>
+                        <button class="action-button" id="clearFeatureScale" type="button" disabled data-i18n="clearKnownScale">Clear scale</button>
+                    </div>
+                    <p class="calibration-note feature-only" id="featureAccumulateStatus"></p>
+                    <div class="calibration-warning feature-only" id="featureSwapSuggestion" hidden>
+                        <span data-i18n="swapSuggestion">Left/Right order appears inverted (negative parallax). Swap the cameras and align again.</span>
+                        <button class="action-button" id="swapFromCalibration" type="button" data-i18n="swapLeftRight">Swap L/R</button>
+                    </div>
+                    <section class="calibration-diversity board-only" id="calibrationDiversity" aria-label="Pose diversity progress">
                         <div class="diversity-head"><span data-i18n="poseDiversity">Pose diversity</span><strong id="calibrationDiversityScore">0%</strong></div>
                         <div class="diversity-meter"><div id="calibrationDiversityBar"></div></div>
                         <div class="diversity-grid">
@@ -456,17 +482,26 @@
                         </div>
                         <p class="calibration-live-pose" id="calibrationLivePose"></p>
                     </section>
-                    <section class="calibration-views" id="calibrationViewsPanel" hidden>
+                    <section class="calibration-views board-only" id="calibrationViewsPanel" hidden>
                         <div class="diversity-head"><span data-i18n="capturedFrames">Captured frames</span><span id="calibrationViewsSummary"></span></div>
                         <div id="calibrationViewsList"></div>
                     </section>
                 </div>
-                <div>
+                <div class="calibration-target-column">
                     <div class="target-preview board-only">
                         <img id="checkerboardTarget" src="/calibration-target.svg" alt="Printable stereo calibration checkerboard" data-i18n-alt="checkerboardAlt" title="Open full screen" data-i18n-title="openFullscreen" tabindex="0" role="button">
                         <img id="charucoBoardTarget" src="/calibration-target.svg?target=charuco" alt="ChArUco stereo calibration board" data-i18n-alt="charucoAlt" title="Open full screen" data-i18n-title="openFullscreen" tabindex="0" role="button" hidden>
                     </div>
                     <p class="calibration-note charuco-quiet-note charuco-only" data-i18n="charucoQuietNote">White border: quiet zone ≥ 1 square. Each square is rendered at the configured physical size in print/display mode.</p>
+                    <div class="feature-summary feature-only">
+                        <h4 data-i18n="featurePipelineTitle">Target-free self-calibration</h4>
+                        <ul>
+                            <li data-i18n="featurePipelineStep1">Per-channel exposure/white-balance matching + CLAHE, then SIFT/RootSIFT/ORB keypoints bucketed over 8×6 image tiles.</li>
+                            <li data-i18n="featurePipelineStep2">Bidirectional Lowe ratio (0.75) + mutual cross-check, then seeded USAC_MAGSAC fundamental-matrix consensus.</li>
+                            <li data-i18n="featurePipelineStep3">Center-anchored rectification, residual vertical shift/roll/scale refinement, and horizontal parallax shift estimation.</li>
+                            <li data-i18n="featurePipelineStep4">Background-anchored disparity shift (default 20th percentile) and median-parallax zero-convergence Anaglyph 3D.</li>
+                        </ul>
+                    </div>
                 </div>
             </div>
             <div class="modal-actions"><button class="action-button" id="doneCalibration" type="button" data-i18n="done">Done</button></div>
@@ -550,8 +585,18 @@
             capturedFrames: ['Captured frames', 'Rögzített nézetek'], inspectOutliers: ['Inspect / drop outlier frames', 'Kiugró nézetek megtekintése / törlése'], dropFrame: ['Drop', 'Törlés'], dropFrameConfirm: ['Drop calibration frame #{index}?', 'Törlöd a(z) #{index}. kalibrációs nézetet?'],
             outlierBadge: ['OUTLIER', 'KIUGRO'], skewBadge: ['SKEW', 'ELTÉRÉS'], inlierBadge: ['INLIER', 'ELFOGADVA'], viewQuality: ['quality', 'minőség'], framesRejected: ['Outliers rejected: {count}', 'Elvetett kiugró nézetek: {count}'],
             metricBaseline: ['Baseline', 'Bázistávolság'], metricRms: ['RMS error', 'RMS hiba'], metricInliers: ['Inlier ratio', 'Inlier arány'], metricEuler: ['Euler roll / pitch / yaw', 'Euler billenés / bólintás / forgás'], metricBaselineVector: ['Baseline vector t (mm)', 'Bázisvektor t (mm)'], metricViews: ['Inlier views', 'Inlier nézetek'],
-            featureCalibrationNote: ['No target needed. Aim both cameras at the same detailed scene and keep the rig fixed. One paired capture estimates relative alignment, not real-world scale.', 'Nem kell céltábla. Irányítsd mindkét kamerát ugyanarra a részletgazdag jelenetre, és ne mozdítsd el az állványt. Egy képpár relatív illesztést becsül, valós méretarányt nem.'], calibrateFeature: ['Align from current pair', 'Illesztés az aktuális képpárból'],
-            featureCalibrationReady: ['Feature aligned: {inliers} of {matches} matches accepted at {width} × {height}. Relative disparity only; no metric distance.', 'Jellegpontok illesztve: {matches} párból {inliers} elfogadva, {width} × {height} felbontáson. Csak relatív parallaxis; valós távolság nem mérhető.'],
+            featureCalibrationNote: ['No target needed. Align from one pair or accumulate 6–12 frames for stochastic target-free self-calibration with vertical/parallax compensation. Relative depth only unless a known-distance scale override is applied.', 'Nem kell céltábla. Illesztés egyetlen képpárból, vagy 6–12 képkocka gyűjtése sztochasztikus, céltábla nélküli önkalibráláshoz függőleges és parallaxis-kompenzációval. Csak relatív mélység, kivéve ha ismert távolságú méretezést alkalmazol.'], calibrateFeature: ['Align from current pair', 'Illesztés az aktuális képpárból'],
+            featureCalibrationReady: ['Feature aligned: {inliers}/{matches} inliers over {frames} frame(s), vertical error {vertical} px, parallax shift {parallax} px ({width} × {height}). Relative depth only unless scaled.', 'Jellegpontok illesztve: {inliers}/{matches} inlier, {frames} képkocka, függőleges hiba {vertical} px, parallax eltolás {parallax} px ({width} × {height}). Csak relatív mélység, kivéve méretezés esetén.'],
+            featureParallaxPercentile: ['Background parallax percentile', 'Háttér-parallaxis percentilis'], featureFrameCount: ['Frames to accumulate', 'Gyűjtendő képkockák'], featureKnownDistanceM: ['Scale by known distance (m)', 'Méretezés ismert távolsággal (m)'],
+            featureScaleNote: ['Metric point distance stays locked for target-free alignment. Optional: select a point on the disparity map, enter its known distance, and apply the scale override.', 'Céltábla nélküli illesztésnél a metrikus ponttávolság zárolva marad. Opció: válassz pontot a parallaxis-térképen, add meg az ismert távolságát, majd alkalmazd a méretezést.'],
+            accumulateFrames: ['Accumulate frames (target-free)', 'Képkockák gyűjtése (céltábla nélkül)'], stopAccumulating: ['Stop accumulation', 'Gyűjtés leállítása'], addFeatureFrame: ['Add frame', 'Képkocka hozzáadása'], calibrateAccumulated: ['Calibrate accumulated frames', 'Gyűjtött képkockák kalibrálása'], applyKnownScale: ['Apply scale override', 'Méretezés alkalmazása'], clearKnownScale: ['Clear scale', 'Méretezés törlése'],
+            featureFramesProgress: ['Accumulated {count} of {total} frames ({min} required, up to {max}).', 'Összegyűjtve {count}/{total} képkocka (legalább {min}, legfeljebb {max}).'], featureFramesReady: ['At least {min} frames accumulated; ready to calibrate.', 'Legalább {min} képkocka összegyűlt; kész a kalibrálásra.'], featureFramesNotReady: ['Accumulate at least {min} frames before calibrating.', 'A kalibráláshoz gyűjts legalább {min} képkockát.'],
+            featureVerticalError: ['Active vertical error', 'Aktív függőleges hiba'], featureInliers: ['Inliers / matches', 'Inlierek / párok'], featureParallaxShift: ['Parallax shift', 'Parallaxis-eltolás'], featureScaleOverride: ['Known-distance scale', 'Ismert távolságú méretarány'], featureScaleLocked: ['Locked (relative depth)', 'Zárolt (relatív mélység)'], featureFramesUsed: ['Frames used', 'Felhasznált képkockák'],
+            featureKnownDistanceRequired: ['Enter a known distance in metres first.', 'Adj meg először egy ismert távolságot méterben.'], featureScaleApplied: ['Known-distance scale override applied.', 'Az ismert távolságú méretezés alkalmazva.'], featureScaleCleared: ['Known-distance scale override cleared.', 'Az ismert távolságú méretezés törölve.'],
+            swapSuggestion: ['Left/Right order appears inverted (negative parallax). Swap the cameras and align again.', 'A bal/jobb sorrend fordítottnak tűnik (negatív parallaxis). Cseréld fel a kamerákat, majd illeszd újra.'],
+            featureAlignmentStatus: ['Feature alignment: {inliers} inliers, vertical error {vertical} px, parallax shift {parallax} px', 'Jellegpont-illesztés: {inliers} inlier, függőleges hiba {vertical} px, parallax eltolás {parallax} px'],
+            featurePipelineTitle: ['Target-free self-calibration', 'Céltábla nélküli önkalibrálás'],
+            featurePipelineStep1: ['Per-channel exposure/white-balance matching + CLAHE, then SIFT/RootSIFT/ORB keypoints bucketed over 8×6 image tiles.', 'Csatornánkénti expozíció/fehér-egyensúly illesztés + CLAHE, majd SIFT/RootSIFT/ORB kulcspontok 8×6 képcsempékre osztva.'], featurePipelineStep2: ['Bidirectional Lowe ratio (0.75) + mutual cross-check, then seeded USAC_MAGSAC fundamental-matrix consensus.', 'Kétirányú Lowe-arány (0.75) + kölcsönös ellenőrzés, majd seedelt USAC_MAGSAC fundamentális mátrix konszenzus.'], featurePipelineStep3: ['Center-anchored rectification, residual vertical shift/roll/scale refinement, and horizontal parallax shift estimation.', 'Középpontra horgonyzott rektifikálás, maradék függőleges eltolás/dőlés/skála finomítás és vízszintes parallaxis eltolás becslése.'], featurePipelineStep4: ['Background-anchored disparity shift (default 20th percentile) and median-parallax zero-convergence Anaglyph 3D.', 'Háttérre horgonyzott parallaxis-eltolás (alapértelmezés: 20. percentilis) és medián-parallaxis nulla konvergenciájú Anaglif 3D.'],
             calibrationMonitorLabel: ['Calibration camera views', 'Kalibrációs kameranézetek'], leftCalibrationPreview: ['Left camera calibration preview with detected board overlay; drag around the full board', 'Bal kamera kalibrációs előnézete érzékelt tábla-overlayjel; húzz keretet a teljes tábla köré'], rightCalibrationPreview: ['Right camera calibration preview with detected board overlay; drag around the full board', 'Jobb kamera kalibrációs előnézete érzékelt tábla-overlayjel; húzz keretet a teljes tábla köré'], calibrationCompositeLabel: ['Live stereo disparity composite', 'Élő sztereó parallaxis-kompozit'], dragBoardHint: ['DRAG TO HINT', 'HÚZD A KERETET'], stereoComposite: ['Stereo composite', 'Sztereó kompozit'], liveDisparity: ['LIVE DISPARITY', 'ÉLŐ PARALLAXIS'], boardHintTip: ['Drag a box around the entire board in either camera. The hint is optional and detection still searches the full image.', 'Húzz keretet a teljes tábla köré bármelyik kameraképen. A tipp nem kötelező; a keresés a teljes képen is lefut.'], clearBoardHints: ['Clear location hints', 'Helytippek törlése'],
             calibrationIntro: ['Choose a ChArUco or checkerboard target for metric stereo calibration, or target-free feature alignment for relative depth.', 'Válassz ChArUco vagy sakktábla céltáblát a valós távolságú sztereó kalibráláshoz, vagy céltábla nélküli jellegpont-illesztést a relatív mélységhez.'],
             innerCornersColumns: ['Inner corners across', 'Belső sarkok vízszintesen'], innerCornersRows: ['Inner corners down', 'Belső sarkok függőlegesen'], squareSize: ['Square size (mm)', 'Négyzetméret (mm)'],
@@ -626,6 +671,11 @@
         let calibrationMethodValue = 'checkerboard';
         let calibrationViewsOpen = false;
         let calibrationStatusData = null;
+        let featureAccumulationRunning = false;
+        let featureAccumulationAbort = false;
+        let featureFrameCount = 0;
+        let featureFrameMin = 6;
+        let featureFrameMax = 12;
         let appliedSettings = {
             minDisparity: 0,
             numDisparities: 64,
@@ -683,6 +733,8 @@
             togglePreview.textContent = translate(previewEnabled ? 'stopPreview' : 'startPreview');
             previewState.textContent = translate(previewEnabled ? 'previewOn' : 'previewOff');
             updateCalibrationMethodUi();
+            updateFeatureAccumulateUi();
+            if (calibrationStatusData) updateCalibrationStatus(calibrationStatusData);
         }
 
         function setStatus(state, messageKey, variables = {}) {
@@ -1144,6 +1196,7 @@
         function stopCapture() {
             capturing = false;
             webcamCapturing = false;
+            if (featureAccumulationRunning) featureAccumulationAbort = true;
             document.getElementById('captureCalibration').disabled = true;
             stopSettingsPreview();
             streams.forEach(stream => stream.getTracks().forEach(track => track.stop()));
@@ -1186,6 +1239,7 @@
             processingState.textContent = translate('ready');
             setStatus('idle', 'camerasDisconnected');
             setNotice('cameraFeedsStopped');
+            updateFeatureAccumulateUi();
         }
 
         function canvasBlob(source) {
@@ -1550,11 +1604,51 @@
             document.querySelectorAll('.board-only').forEach(element => {
                 element.hidden = method === 'feature';
             });
+            document.querySelectorAll('.feature-only').forEach(element => {
+                element.hidden = method !== 'feature';
+            });
             document.getElementById('featureCalibrationNote').hidden = method !== 'feature';
             const captureButton = document.getElementById('captureCalibration');
             captureButton.dataset.i18n = method === 'feature' ? 'calibrateFeature' : 'captureBoardView';
             captureButton.textContent = translate(captureButton.dataset.i18n);
             updateQualityIndicators();
+            updateFeatureAccumulateUi();
+        }
+
+        function featureFrameStats() {
+            const count = Number(calibrationStatusData?.featureFrames ?? featureFrameCount ?? 0);
+            const minimum = Number(calibrationStatusData?.featureFramesMin ?? featureFrameMin ?? 6);
+            const maximum = Number(calibrationStatusData?.featureFramesMax ?? featureFrameMax ?? 12);
+            return { count, minimum, maximum };
+        }
+
+        function updateFeatureAccumulateUi() {
+            if (calibrationMethod.value !== 'feature') return;
+            const { count, minimum, maximum } = featureFrameStats();
+            featureFrameCount = count;
+            featureFrameMin = minimum;
+            featureFrameMax = maximum;
+            const requestedRaw = parseInt(document.getElementById('featureFrameCount').value, 10);
+            const requested = Number.isFinite(requestedRaw)
+                ? Math.min(maximum, Math.max(minimum, requestedRaw))
+                : Math.min(maximum, Math.max(minimum, 8));
+            const status = document.getElementById('featureAccumulateStatus');
+            if (status) {
+                status.textContent = translate('featureFramesProgress', {
+                    count, total: requested, min: minimum, max: maximum
+                }) + (count >= minimum ? ` ${translate('featureFramesReady', { min: minimum })}`
+                    : ` ${translate('featureFramesNotReady', { min: minimum })}`);
+            }
+            const accumulateButton = document.getElementById('accumulateFeature');
+            accumulateButton.dataset.i18n = featureAccumulationRunning ? 'stopAccumulating' : 'accumulateFrames';
+            accumulateButton.textContent = translate(accumulateButton.dataset.i18n);
+            accumulateButton.disabled = !capturing && !featureAccumulationRunning;
+            document.getElementById('addFeatureFrame').disabled = !capturing || featureAccumulationRunning || count >= maximum;
+            document.getElementById('calibrateFeatureFrames').disabled = featureAccumulationRunning || count < minimum;
+            const featureCalibrated = Boolean(calibrationStatusData?.calibrated && calibrationStatusData?.method === 'feature');
+            document.getElementById('applyFeatureScale').disabled = featureAccumulationRunning || !featureCalibrated;
+            document.getElementById('clearFeatureScale').disabled = featureAccumulationRunning || !featureCalibrated || !calibrationStatusData?.scaleOverride;
+            document.getElementById('swapFromCalibration').disabled = featureAccumulationRunning;
         }
 
         function updateDiversityPanel(diversity) {
@@ -1592,7 +1686,33 @@
 
         function updateCalibrationMetrics(result) {
             calibrationMetrics.replaceChildren();
-            if (!result.calibrated || result.method === 'feature' || (!result.extrinsics && result.baselineMm == null)) {
+            if (result.calibrated && result.method === 'feature') {
+                const vertical = Number(result.verticalErrorPx ?? 0);
+                const p90 = Number(result.verticalErrorP90Px ?? 0);
+                const inliers = Number(result.inliers ?? result.inlierCount ?? 0);
+                const matches = Number(result.matchedFeatures ?? 0);
+                const frames = Number(result.framesUsed ?? 0);
+                const parallax = Number(result.parallaxShiftPx ?? 0);
+                const percentile = Number(result.parallaxPercentile ?? 20);
+                const median = result.parallaxMedianPx;
+                const override = result.scaleOverride;
+                const cards = [
+                    createMetricCard(translate('featureVerticalError'), `${vertical.toFixed(2)} px · p90 ${p90.toFixed(2)} px`),
+                    createMetricCard(translate('featureInliers'), `${inliers} / ${matches}`),
+                    createMetricCard(translate('featureParallaxShift'), `${parallax.toFixed(2)} px @ p${percentile.toFixed(0)}${median !== null && median !== undefined ? ` · med ${Number(median).toFixed(2)} px` : ''}`),
+                    createMetricCard(translate('featureFramesUsed'), `${frames}`),
+                    createMetricCard(
+                        translate('featureScaleOverride'),
+                        override && override.knownDistanceM !== undefined
+                            ? `${Number(override.knownDistanceM).toFixed(2)} m @ d ${Number(override.referenceDisparity).toFixed(2)} px`
+                            : translate('featureScaleLocked')
+                    )
+                ];
+                calibrationMetrics.append(...cards);
+                calibrationMetrics.hidden = false;
+                return;
+            }
+            if (!result.calibrated || (!result.extrinsics && result.baselineMm == null)) {
                 calibrationMetrics.hidden = true;
                 return;
             }
@@ -1669,6 +1789,9 @@
 
         function updateCalibrationStatus(result) {
             calibrationStatusData = result;
+            featureFrameCount = Number(result.featureFrames ?? featureFrameCount ?? 0);
+            featureFrameMin = Number(result.featureFramesMin ?? featureFrameMin ?? 6);
+            featureFrameMax = Number(result.featureFramesMax ?? featureFrameMax ?? 12);
             const status = document.getElementById('calibrationStatus');
             const validMethods = ['checkerboard', 'charuco', 'feature'];
             const resultMethod = validMethods.includes(result.method)
@@ -1678,17 +1801,20 @@
             updateCalibrationMethodUi();
             if (result.calibrated && result.method === 'feature') {
                 status.textContent = translate('featureCalibrationReady', {
-                    inliers: result.inliers,
-                    matches: result.matchedFeatures,
-                    width: result.imageSize[0],
-                    height: result.imageSize[1]
+                    inliers: result.inliers ?? result.inlierCount ?? 0,
+                    matches: result.matchedFeatures ?? 0,
+                    frames: result.framesUsed ?? 0,
+                    vertical: Number(result.verticalErrorPx ?? 0).toFixed(2),
+                    parallax: Number(result.parallaxShiftPx ?? 0).toFixed(2),
+                    width: result.imageSize?.[0] ?? 0,
+                    height: result.imageSize?.[1] ?? 0
                 });
             } else if (result.calibrated) {
                 const baseline = result.baselineMm ?? result.extrinsics?.baselineMm ?? 0;
                 status.textContent = translate('calibrationReady', {
                     baseline: Number(baseline).toFixed(2),
-                    width: result.imageSize[0],
-                    height: result.imageSize[1]
+                    width: result.imageSize?.[0] ?? 0,
+                    height: result.imageSize?.[1] ?? 0
                 });
             } else if (result.captures) {
                 status.textContent = `${translate('calibrationProgress', { count: result.captures, required: result.requiredCaptures })}. ${translate('calibrationWaiting', { remaining: Math.max(0, result.requiredCaptures - result.captures) })}`;
@@ -1698,11 +1824,15 @@
             updateDiversityPanel(result.diversity);
             updateCalibrationMetrics(result);
             renderCalibrationViews(result);
-            calibrationViewsPanel.hidden = !calibrationViewsOpen;
+            const featureMode = calibrationMethod.value === 'feature';
+            calibrationViewsPanel.hidden = !calibrationViewsOpen || featureMode;
             const inspectButton = document.getElementById('inspectOutliers');
             inspectButton.setAttribute('aria-expanded', String(calibrationViewsOpen));
             inspectButton.disabled = !result.captures;
             document.getElementById('captureCalibration').disabled = !capturing;
+            const swapBox = document.getElementById('featureSwapSuggestion');
+            swapBox.hidden = !(featureMode && result.calibrated && result.swapSuggested);
+            updateFeatureAccumulateUi();
         }
 
         async function refreshCalibrationStatus() {
@@ -1719,24 +1849,63 @@
             document.getElementById('calibrationError').textContent = result.calibrationError || '';
         }
 
+        function appendFeatureParams(form) {
+            const percentile = document.getElementById('featureParallaxPercentile').value;
+            if (percentile !== '') form.append('parallaxPercentile', percentile);
+            const known = document.getElementById('featureKnownDistanceM').value.trim();
+            if (known !== '') form.append('knownDistanceM', known);
+            if (selectedMeasurement) {
+                form.append('measureX', String(selectedMeasurement.x));
+                form.append('measureY', String(selectedMeasurement.y));
+            }
+        }
+
+        async function captureFeatureBlobs() {
+            if (!capturing) throw new Error(translate('captureNeedsCameras'));
+            if (captureSource === 'webcam') {
+                const leftCam = leftCamera.value;
+                const rightCam = rightCamera.value;
+                if (!leftCam || !rightCam || leftCam === rightCam) throw new Error(translate('webcamNeedsTwo'));
+                const suffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+                const [leftResponse, rightResponse] = await Promise.all([
+                    fetch(`/api/webcam/${encodeURIComponent(leftCam)}/snapshot?t=${suffix}`, { cache: 'no-store' }),
+                    fetch(`/api/webcam/${encodeURIComponent(rightCam)}/snapshot?t=${suffix}`, { cache: 'no-store' })
+                ]);
+                if (!leftResponse.ok || !rightResponse.ok) throw new Error(translate('webcamNeedsTwo'));
+                return { leftBlob: await leftResponse.blob(), rightBlob: await rightResponse.blob() };
+            }
+            const [leftBlob, rightBlob] = await Promise.all([
+                canvasBlob(cameraFrame('left')),
+                canvasBlob(cameraFrame('right'))
+            ]);
+            if (!leftBlob || !rightBlob) throw new Error(translate('captureNeedsCameras'));
+            return { leftBlob, rightBlob };
+        }
+
         async function captureCalibrationView() {
             if (!capturing) throw new Error(translate('captureNeedsCameras'));
-            const stampedBlob = async source => {
-                const started = performance.now();
-                const blob = await canvasBlob(source);
-                return { blob, timestamp: (started + performance.now()) / 2 };
-            };
-            const [leftFrame, rightFrame] = await Promise.all([
-                stampedBlob(cameraFrame('left')),
-                stampedBlob(cameraFrame('right'))
-            ]);
-            if (!leftFrame.blob || !rightFrame.blob) throw new Error(translate('captureNeedsCameras'));
             const method = calibrationMethod.value;
             const form = new FormData();
-            form.append('left', leftFrame.blob, 'left.jpg');
-            form.append('right', rightFrame.blob, 'right.jpg');
-            form.append('method', method);
-            if (method === 'checkerboard' || method === 'charuco') {
+            if (method === 'feature') {
+                const { leftBlob, rightBlob } = await captureFeatureBlobs();
+                form.append('left', leftBlob, 'left.jpg');
+                form.append('right', rightBlob, 'right.jpg');
+                form.append('method', 'feature');
+                appendFeatureParams(form);
+            } else {
+                const stampedBlob = async source => {
+                    const started = performance.now();
+                    const blob = await canvasBlob(source);
+                    return { blob, timestamp: (started + performance.now()) / 2 };
+                };
+                const [leftFrame, rightFrame] = await Promise.all([
+                    stampedBlob(cameraFrame('left')),
+                    stampedBlob(cameraFrame('right'))
+                ]);
+                if (!leftFrame.blob || !rightFrame.blob) throw new Error(translate('captureNeedsCameras'));
+                form.append('left', leftFrame.blob, 'left.jpg');
+                form.append('right', rightFrame.blob, 'right.jpg');
+                form.append('method', method);
                 appendBoardParams(form, method);
                 form.append('leftTimestamp', String(leftFrame.timestamp));
                 form.append('rightTimestamp', String(rightFrame.timestamp));
@@ -1746,6 +1915,136 @@
             if (!response.ok) throw new Error(result.error || 'Calibration capture failed.');
             updateCalibrationStatus(result);
             document.getElementById('calibrationError').textContent = result.calibrationError || '';
+        }
+
+        function applyFeatureFrameProgress(result) {
+            if (!calibrationStatusData) calibrationStatusData = {};
+            calibrationStatusData.featureFrames = Number(
+                result.featureFrames ?? result.featureFrameIndex ?? calibrationStatusData.featureFrames ?? 0
+            );
+            calibrationStatusData.featureFramesMin = Number(
+                result.featureFramesMin ?? calibrationStatusData.featureFramesMin ?? featureFrameMin
+            );
+            calibrationStatusData.featureFramesMax = Number(
+                result.featureFramesMax ?? calibrationStatusData.featureFramesMax ?? featureFrameMax
+            );
+            calibrationStatusData.featureFramesReady = Boolean(
+                result.featureFramesReady ?? calibrationStatusData.featureFramesReady ?? false
+            );
+            featureFrameCount = calibrationStatusData.featureFrames;
+            updateFeatureAccumulateUi();
+        }
+
+        async function uploadFeatureFrameBlobs(leftBlob, rightBlob) {
+            const form = new FormData();
+            form.append('left', leftBlob, 'left.jpg');
+            form.append('right', rightBlob, 'right.jpg');
+            const response = await fetch('/api/stereo-calibration/feature/frame', { method: 'POST', body: form });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error || 'Could not accumulate feature frame.');
+            applyFeatureFrameProgress(result);
+            return result;
+        }
+
+        async function addFeatureFrame() {
+            if (featureAccumulationRunning) return;
+            document.getElementById('calibrationError').textContent = '';
+            try {
+                const { leftBlob, rightBlob } = await captureFeatureBlobs();
+                await uploadFeatureFrameBlobs(leftBlob, rightBlob);
+            } catch (error) {
+                document.getElementById('calibrationError').textContent = error.message;
+            } finally {
+                updateFeatureAccumulateUi();
+            }
+        }
+
+        async function calibrateAccumulatedFeatureFrames() {
+            if (featureAccumulationRunning) return;
+            document.getElementById('calibrationError').textContent = '';
+            const form = new FormData();
+            appendFeatureParams(form);
+            const response = await fetch('/api/stereo-calibration/feature/calibrate', { method: 'POST', body: form });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error || 'Feature calibration failed.');
+            updateCalibrationStatus(result);
+            document.getElementById('calibrationError').textContent = result.calibrationError || '';
+        }
+
+        async function accumulateFeatureFrames() {
+            if (featureAccumulationRunning) {
+                featureAccumulationAbort = true;
+                updateFeatureAccumulateUi();
+                return;
+            }
+            if (!capturing) throw new Error(translate('captureNeedsCameras'));
+            const minimum = Number(calibrationStatusData?.featureFramesMin ?? featureFrameMin ?? 6);
+            const maximum = Number(calibrationStatusData?.featureFramesMax ?? featureFrameMax ?? 12);
+            const requestedRaw = parseInt(document.getElementById('featureFrameCount').value, 10);
+            const total = Number.isFinite(requestedRaw)
+                ? Math.min(maximum, Math.max(minimum, requestedRaw))
+                : Math.min(maximum, Math.max(minimum, 8));
+            document.getElementById('featureFrameCount').value = String(total);
+            featureAccumulationRunning = true;
+            featureAccumulationAbort = false;
+            document.getElementById('calibrationError').textContent = '';
+            updateFeatureAccumulateUi();
+            try {
+                const clearResponse = await fetch('/api/stereo-calibration/feature/frames', { method: 'DELETE' });
+                const clearResult = await clearResponse.json();
+                if (!clearResponse.ok) throw new Error(clearResult.error || 'Could not clear accumulated frames.');
+                applyFeatureFrameProgress({ ...clearResult, featureFrames: 0, featureFramesReady: false });
+                let uploaded = 0;
+                for (let index = 0; index < total; index += 1) {
+                    if (featureAccumulationAbort || !capturing || !cameraCalibration.open) break;
+                    const { leftBlob, rightBlob } = await captureFeatureBlobs();
+                    const result = await uploadFeatureFrameBlobs(leftBlob, rightBlob);
+                    uploaded = Number(result.featureFrames ?? uploaded + 1);
+                    if (index < total - 1 && !featureAccumulationAbort) {
+                        await new Promise(resolve => setTimeout(resolve, 380));
+                    }
+                }
+                if (!featureAccumulationAbort && cameraCalibration.open && uploaded >= minimum) {
+                    featureAccumulationRunning = false;
+                    updateFeatureAccumulateUi();
+                    await calibrateAccumulatedFeatureFrames();
+                }
+            } catch (error) {
+                document.getElementById('calibrationError').textContent = error.message;
+            } finally {
+                featureAccumulationRunning = false;
+                featureAccumulationAbort = false;
+                updateFeatureAccumulateUi();
+            }
+        }
+
+        async function applyFeatureScaleOverride() {
+            document.getElementById('calibrationError').textContent = '';
+            const raw = document.getElementById('featureKnownDistanceM').value.trim();
+            if (!raw) throw new Error(translate('featureKnownDistanceRequired'));
+            const payload = { knownDistanceM: Number(raw) };
+            if (selectedMeasurement) {
+                payload.x = selectedMeasurement.x;
+                payload.y = selectedMeasurement.y;
+            }
+            const response = await fetch('/api/stereo-calibration/feature/scale', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error || 'Could not apply known-distance scale.');
+            updateCalibrationStatus(result);
+            setNotice('featureScaleApplied');
+        }
+
+        async function clearFeatureScaleOverride() {
+            document.getElementById('calibrationError').textContent = '';
+            const response = await fetch('/api/stereo-calibration/feature/scale', { method: 'DELETE' });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error || 'Could not clear known-distance scale.');
+            updateCalibrationStatus(result);
+            setNotice('featureScaleCleared');
         }
 
         function drawMeasurementMarker() {
@@ -1961,6 +2260,16 @@
                     offset: data.drift.offsetPx.toFixed(2),
                     rotation: data.drift.rotationDeg.toFixed(3),
                     updates: data.drift.updates
+                }));
+            }
+            const feature = data.featureAlignment || (
+                data.verticalErrorPx !== undefined || data.parallaxShiftPx !== undefined ? data : null
+            );
+            if (feature) {
+                parts.push(translate('featureAlignmentStatus', {
+                    inliers: feature.inlierCount ?? feature.inliers ?? 0,
+                    vertical: Number(feature.verticalErrorPx ?? 0).toFixed(2),
+                    parallax: Number(feature.parallaxShiftPx ?? 0).toFixed(2)
                 }));
             }
             return parts.join(' · ');
@@ -2464,23 +2773,32 @@
                 setNotice(error.message);
             }
         });
-        swapWebcamCameras.addEventListener('click', async () => {
+        async function swapStereoCameras() {
             const previousLeft = leftCamera.value;
             leftCamera.value = rightCamera.value;
             rightCamera.value = previousLeft;
             updateWebcamConnectorStatus();
-            if (captureSource !== 'webcam') return;
-            if (webcamCapturing) {
-                try {
-                    const stamp = Date.now();
-                    leftDockerImage.src = `/api/webcam/${encodeURIComponent(leftCamera.value)}/stream?start=${stamp}`;
-                    rightDockerImage.src = `/api/webcam/${encodeURIComponent(rightCamera.value)}/stream?start=${stamp}`;
-                    await Promise.all([waitForDockerFrame(leftDockerImage), waitForDockerFrame(rightDockerImage)]);
-                } catch (error) {
-                    setNotice('webcamStreamError', { message: error.message });
+            if (captureSource === 'webcam') {
+                if (webcamCapturing) {
+                    try {
+                        const stamp = Date.now();
+                        leftDockerImage.src = `/api/webcam/${encodeURIComponent(leftCamera.value)}/stream?start=${stamp}`;
+                        rightDockerImage.src = `/api/webcam/${encodeURIComponent(rightCamera.value)}/stream?start=${stamp}`;
+                        await Promise.all([waitForDockerFrame(leftDockerImage), waitForDockerFrame(rightDockerImage)]);
+                    } catch (error) {
+                        setNotice('webcamStreamError', { message: error.message });
+                    }
                 }
+                return;
             }
-        });
+            if (capturing) {
+                stopCapture();
+                setTimeout(() => {
+                    if (!capturing && !toggleCapture.disabled) toggleCapture.click();
+                }, 180);
+            }
+        }
+        swapWebcamCameras.addEventListener('click', swapStereoCameras);
         leftCamera.addEventListener('change', updateWebcamConnectorStatus);
         rightCamera.addEventListener('change', updateWebcamConnectorStatus);
         captureWebcamPair.addEventListener('click', async () => {
@@ -2603,6 +2921,7 @@
         document.getElementById('openCameraCalibration').addEventListener('click', () => {
             document.getElementById('calibrationError').textContent = '';
             updateCalibrationMethodUi();
+            updateFeatureAccumulateUi();
             updateCalibrationTarget();
             cameraCalibration.showModal();
             startCalibrationPreviews();
@@ -2610,7 +2929,11 @@
                 document.getElementById('calibrationError').textContent = error.message;
             });
         });
-        cameraCalibration.addEventListener('close', stopCalibrationPreviews);
+        cameraCalibration.addEventListener('close', () => {
+            if (featureAccumulationRunning) featureAccumulationAbort = true;
+            stopCalibrationPreviews();
+            updateFeatureAccumulateUi();
+        });
         calibrationLeftView.addEventListener('pointerdown', event => beginCalibrationRoi('left', calibrationLeftView, event));
         calibrationRightView.addEventListener('pointerdown', event => beginCalibrationRoi('right', calibrationRightView, event));
         [calibrationLeftView, calibrationRightView].forEach(canvas => {
@@ -2649,9 +2972,51 @@
                 button.disabled = !capturing;
             }
         });
+        document.getElementById('accumulateFeature').addEventListener('click', () => {
+            accumulateFeatureFrames().catch(error => {
+                document.getElementById('calibrationError').textContent = error.message;
+                updateFeatureAccumulateUi();
+            });
+        });
+        document.getElementById('addFeatureFrame').addEventListener('click', addFeatureFrame);
+        document.getElementById('calibrateFeatureFrames').addEventListener('click', async event => {
+            const button = event.currentTarget;
+            button.disabled = true;
+            try {
+                await calibrateAccumulatedFeatureFrames();
+            } catch (error) {
+                document.getElementById('calibrationError').textContent = error.message;
+            } finally {
+                updateFeatureAccumulateUi();
+            }
+        });
+        document.getElementById('applyFeatureScale').addEventListener('click', async event => {
+            const button = event.currentTarget;
+            button.disabled = true;
+            try {
+                await applyFeatureScaleOverride();
+            } catch (error) {
+                document.getElementById('calibrationError').textContent = error.message;
+            } finally {
+                updateFeatureAccumulateUi();
+            }
+        });
+        document.getElementById('clearFeatureScale').addEventListener('click', async event => {
+            const button = event.currentTarget;
+            button.disabled = true;
+            try {
+                await clearFeatureScaleOverride();
+            } catch (error) {
+                document.getElementById('calibrationError').textContent = error.message;
+            } finally {
+                updateFeatureAccumulateUi();
+            }
+        });
+        document.getElementById('featureFrameCount').addEventListener('input', updateFeatureAccumulateUi);
+        document.getElementById('swapFromCalibration').addEventListener('click', swapStereoCameras);
         document.getElementById('inspectOutliers').addEventListener('click', () => {
             calibrationViewsOpen = !calibrationViewsOpen;
-            calibrationViewsPanel.hidden = !calibrationViewsOpen;
+            calibrationViewsPanel.hidden = !calibrationViewsOpen || calibrationMethod.value === 'feature';
             document.getElementById('inspectOutliers').setAttribute('aria-expanded', String(calibrationViewsOpen));
         });
         calibrationViewsList.addEventListener('click', async event => {

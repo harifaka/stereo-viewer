@@ -401,6 +401,29 @@ class MeasurementTracker:
         return None, error
 
 
+def fit_vertical_row_affine(points_right, vertical_errors, minimum_inliers=20):
+    """Robustly fits ``dy ~= slope_x*x + slope_y*y + offset`` on right points.
+
+    This is the shared math used by online markerless drift auto-correction and
+    by target-free feature self-calibration vertical refinement.
+    """
+    points_right = np.asarray(points_right, np.float64).reshape(-1, 2)
+    vertical_errors = np.asarray(vertical_errors, np.float64).reshape(-1)
+    if len(points_right) != len(vertical_errors) or len(points_right) < minimum_inliers:
+        return None
+    design = np.column_stack([points_right[:, 0], points_right[:, 1], np.ones(len(points_right))])
+    inliers = np.ones(len(points_right), bool)
+    coefficients = np.zeros(3)
+    for _ in range(3):
+        if np.count_nonzero(inliers) < minimum_inliers:
+            return None
+        coefficients, *_ = np.linalg.lstsq(design[inliers], vertical_errors[inliers], rcond=None)
+        residual = np.abs(design @ coefficients - vertical_errors)
+        limit = max(1.0, 2.5 * float(np.median(residual[inliers])))
+        inliers = residual < limit
+    return coefficients, float(np.median(np.abs(vertical_errors[inliers]))), int(np.count_nonzero(inliers))
+
+
 class StereoDriftCorrector:
     """Markerless online correction of vertical stereo misalignment.
 
@@ -440,19 +463,7 @@ class StereoDriftCorrector:
         candidates = (disparity >= -2) & (np.abs(vertical) < 0.08 * height)
         if np.count_nonzero(candidates) < 30:
             return None
-        right = right[candidates]
-        vertical = vertical[candidates]
-        design = np.column_stack([right[:, 0], right[:, 1], np.ones(len(right))])
-        inliers = np.ones(len(right), bool)
-        coefficients = np.zeros(3)
-        for _ in range(3):
-            if np.count_nonzero(inliers) < 20:
-                return None
-            coefficients, *_ = np.linalg.lstsq(design[inliers], vertical[inliers], rcond=None)
-            residual = np.abs(design @ coefficients - vertical)
-            limit = max(1.0, 2.5 * float(np.median(residual[inliers])))
-            inliers = residual < limit
-        return coefficients, float(np.median(np.abs(vertical[inliers]))), int(np.count_nonzero(inliers))
+        return fit_vertical_row_affine(right[candidates], vertical[candidates], minimum_inliers=20)
 
     def correct(self, gray_left, gray_right, right_frame):
         height, width = gray_right.shape[:2]
