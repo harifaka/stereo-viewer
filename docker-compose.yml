@@ -1,0 +1,54 @@
+name: ${COMPOSE_PROJECT_NAME:-webcam-layer}
+
+services:
+  webcam-layer:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ${IMAGE_TAG:-webcam-layer:local}
+    container_name: ${CONTAINER_NAME:-webcam-layer}
+    restart: unless-stopped
+
+    environment:
+      BIND_ADDR: 0.0.0.0
+      PORT: ${PORT:-8079}
+      BACKEND_HOST: ${BACKEND_HOST:-127.0.0.1}
+      BACKEND_CAM_PORTS: ${BACKEND_CAM_PORTS:-8080,8081,8082,8083}
+      BACKEND_INVENTORY_PORT: ${BACKEND_INVENTORY_PORT:-8079}
+      V4L2_BRIDGE_URL: ${V4L2_BRIDGE_URL:-}
+      CALIBRATION_STATE_FILE: ${CALIBRATION_STATE_FILE:-/tmp/hil-calibration.json}
+
+    ports:
+      # Direct host access is strictly on BIND_IP (never 0.0.0.0).
+      - "${BIND_IP:-127.0.0.1}:${PORT:-8079}:${PORT:-8079}"
+
+    expose:
+      - "${PORT:-8079}"
+
+    networks:
+      - proxy
+
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: "${PROXY_NETWORK:-traefik-public}"
+      traefik.http.routers.webcam-layer.rule: "Host(`${WEBCAM_DOMAIN:-webcam.example.com}`)"
+      # Higher priority than the legacy hardware-backend grid routers if both coexist.
+      traefik.http.routers.webcam-layer.priority: "1000"
+      traefik.http.routers.webcam-layer.entrypoints: "${PROXY_ENTRYPOINT:-websecure}"
+      traefik.http.routers.webcam-layer.tls: "true"
+      traefik.http.routers.webcam-layer.tls.certresolver: "${CERT_RESOLVER:-letsencrypt}"
+      traefik.http.routers.webcam-layer.service: "webcam-layer"
+      traefik.http.services.webcam-layer.loadbalancer.server.port: "${PORT:-8079}"
+      # Unbuffered MJPEG streams and clean WebSocket/SSE behavior.
+      traefik.http.services.webcam-layer.loadbalancer.responseforwarding.flushinterval: "-1"
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  proxy:
+    external: true
+    name: ${PROXY_NETWORK:-traefik-public}

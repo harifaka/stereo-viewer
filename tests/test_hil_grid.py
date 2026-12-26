@@ -1,0 +1,183 @@
+"""Stdlib tests for HIL Studio webcam-layer (grid, proxy, control schema, presets)."""
+
+import json
+import os
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import hil_grid
+
+SAMPLE_CTLS = """User Controls
+
+                     brightness 0x00980900 (int)    : min=0 max=100 step=1 default=50 value=60
+                       contrast 0x00980901 (int)    : min=0 max=100 step=1 default=40 value=40
+           power_line_frequency 0x00980918 (menu)   : min=0 max=2 default=1 value=2 (60 Hz)
+\t\t\t\t0: Disabled
+\t\t\t\t1: 50 Hz
+\t\t\t\t2: 60 Hz
+Camera Controls
+
+                 focus_absolute 0x009a090a (int)    : min=0 max=1023 step=1 default=0 value=143 flags=inactive
+     focus_automatic_continuous 0x009a090c (bool)   : default=1 value=1
+"""
+
+
+class _FakeUpstream(BaseHTTPRequestHandler):
+    def do_GET(self):  # noqa: N802
+        if self.path == "/cameras.json":
+            body = json.dumps({
+                "updated_at": "2026-01-01T00:00:00Z", "count": 2, "fps_tier": "dual", "fps": 15,
+                "cameras": [
+                    {"slot": 0, "label": "cam0", "by_path": "/dev/v4l/by-path/pci-a", "usb_port": "1-1", "id_path": "pci-a", "device": "/dev/video99", "port": 8080, "format": "MJPEG", "encoder": "HW", "fps": 15, "resolution": "640x480", "stream_url": "/cam0/stream", "ui_url": "/cam0/"},
+                    {"slot": 1, "label": "cam1", "by_path": "/dev/v4l/by-path/pci-b", "usb_port": "1-4", "id_path": "pci-b", "device": "/dev/video98", "port": 8081, "format": "MJPEG", "encoder": "HW", "fps": 15, "resolution": "640x480", "stream_url": "/cam1/stream", "ui_url": "/cam1/"},
+                ],
+            }).encode()
+            self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+        elif self.path == "/state":
+            body = b'{"ok": true, "result": {"source": {"online": true, "desired_fps": 15, "captured_fps": 15, "resolution": {"width": 640, "height": 480}}, "encoder": {"type": "HW"}}}'
+            self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+        elif self.path == "/stream":
+            self.send_response(200)
+            self.send_header("Content-Type", "multipart/x-mixed-replace;boundary=boundarydonotcross")
+            self.end_headers()
+            self.wfile.write(b"--boundarydonotcross\r\nContent-Type: image/jpeg\r\n\r\nFAKE"); self.wfile.flush()
+            self.close_connection = True
+        else:
+            self.send_response(404); self.send_header("Content-Length", "0"); self.end_headers()
+
+    def log_message(self, fmt, *args):
+        return
+
+
+def _post_json(url, payload):
+    req = urllib.request.Request(url, data=json.dumps(payload).encode(), headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=4) as r:
+            return r.status, json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read())
+
+
+class HilGridTests(unittest.TestCase):
+    def test_parse_ports_and_inventory_url(self):
+        self.assertEqual(hil_grid.parse_base_ports("8080,8081,8082,8083"), [8080, 8081, 8082, 8083])
+        self.assertEqual(hil_grid.parse_base_ports("9000, bad, 9001"), [9000, 9001])
+        self.assertEqual(hil_grid.parse_base_ports(""), [8080, 8081, 8082, 8083])
+        old = os.environ.copy()
+        try:
+            os.environ.pop("CAM_INVENTORY_URL", None)
+            os.environ["BACKEND_HOST"] = "10.0.0.5"
+            os.environ.pop("BACKEND_INVENTORY_PORT", None)
+            self.assertEqual(hil_grid.inventory_url(), "http://10.0.0.5:8079/cameras.json")
+            os.environ["CAM_INVENTORY_URL"] = "http://example.test:9999/custom.json"
+            self.assertEqual(hil_grid.inventory_url(), "http://example.test:9999/custom.json")
+        finally:
+            os.environ.clear(); os.environ.update(old)
+
+    def test_v4l2_parser_and_control_schema(self):
+        raw = hil_grid.parse_v4l2_ctrl_output(SAMPLE_CTLS)
+        self.assertEqual(raw["brightness"]["value"], 60)
+        self.assertEqual(raw["brightness"]["min"], 0)
+        self.assertEqual(raw["power_line_frequency"]["type"], "menu")
+        self.assertEqual([m["label"] for m in raw["power_line_frequency"]["menu"]], ["Disabled", "50 Hz", "60 Hz"])
+        self.assertTrue(raw["focus_absolute"]["inactive"])
+        state = {"version": 1, "cameras": {}, "presets": {}}
+        view = hil_grid._control_view(hil_grid.CONTROL_DEFS["brightness"], raw, "key", state, None)
+        self.assertTrue(view["supported"]); self.assertTrue(view["writable"]); self.assertEqual(view["value"], 60)
+        focus = hil_grid._control_view(hil_grid.CONTROL_DEFS["focus_absolute"], raw, "key", state, None)
+        self.assertFalse(focus["supported"]); self.assertIn("Inactive", focus["reason"])
+        missing = hil_grid._control_view(hil_grid.CONTROL_DEFS["gain"], raw, "key", state, None)
+        self.assertFalse(missing["supported"]); self.assertEqual(missing["reason"], "Not reported by sensor")
+        fauto = hil_grid._control_view(hil_grid.CONTROL_DEFS["focus_auto"], raw, "key", state, None)
+        self.assertTrue(fauto["supported"]); self.assertTrue(fauto["value"])
+        orient = hil_grid._control_view(hil_grid.CONTROL_DEFS["orientation"], raw, "key", state, None)
+        self.assertTrue(orient["supported"]); self.assertEqual(orient["value"], 0)
+        role = hil_grid._control_view(hil_grid.CONTROL_DEFS["stereo_role"], raw, "key", state, None)
+        self.assertEqual(role["value"], "unassigned")
+
+    def test_allowlist_rejects_bad_input_without_shell(self):
+        with self.assertRaises(ValueError):
+            hil_grid.write_device_control("/dev/video0; rm -rf /", "brightness", 10)
+        with self.assertRaises(ValueError):
+            hil_grid.write_device_control("/dev/video0", "not_a_control", 1)
+        with self.assertRaises(ValueError):
+            hil_grid._preset_key("bad/name")
+
+    def test_server_grid_proxy_controls_presets_and_export(self):
+        upstream = ThreadingHTTPServer(("127.0.0.1", 0), _FakeUpstream)
+        uport = upstream.server_address[1]
+        threading.Thread(target=upstream.serve_forever, daemon=True).start()
+        old = os.environ.copy()
+        tmpdir = tempfile.mkdtemp(prefix="hil-test-")
+        try:
+            os.environ["BACKEND_HOST"] = "127.0.0.1"
+            os.environ["BACKEND_CAM_PORTS"] = f"{uport},{uport}"
+            os.environ["CAM_INVENTORY_URL"] = f"http://127.0.0.1:{uport}/cameras.json"
+            os.environ["CALIBRATION_STATE_FILE"] = os.path.join(tmpdir, "calibration.json")
+            os.environ["V4L2_BRIDGE_URL"] = ""
+            server = hil_grid.create_server("127.0.0.1", 0)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            port = server.server_address[1]
+            base = f"http://127.0.0.1:{port}"
+            try:
+                with urllib.request.urlopen(base + "/healthz", timeout=3) as r:
+                    self.assertEqual(r.status, 200); self.assertEqual(r.read().strip(), b"ok")
+                with urllib.request.urlopen(base + "/cameras.json", timeout=3) as r:
+                    self.assertEqual(r.status, 200); self.assertEqual(json.loads(r.read())["count"], 2)
+                with urllib.request.urlopen(base + "/", timeout=3) as r:
+                    page = r.read().decode()
+                    for token in ("HIL Studio", "cam0", "cam1", "by-path", "15 fps", "MJPEG", "Layer 1", "Exposure", "api/calibration"):
+                        self.assertIn(token, page)
+                with urllib.request.urlopen(base + "/cam0/stream", timeout=3) as r:
+                    self.assertEqual(r.status, 200); self.assertIn(b"--boundarydonotcross", r.read(128))
+                with urllib.request.urlopen(base + "/api/cameras/0/controls", timeout=3) as r:
+                    ctrl = json.loads(r.read())
+                    self.assertEqual(len(ctrl["layers"]), 3)
+                    self.assertFalse(ctrl["accessible"])
+                    names = [c["id"] for l in ctrl["layers"] for c in l["controls"]]
+                    self.assertIn("orientation", names); self.assertIn("white_balance_temperature", names)
+                # software control update
+                status, body = _post_json(base + "/api/cameras/0/controls", {"control": "orientation", "value": 90})
+                self.assertEqual(status, 200)
+                orient = next(c for l in body["controls"]["layers"] for c in l["controls"] if c["id"] == "orientation")
+                self.assertEqual(orient["value"], 90)
+                # unknown control rejected, unsupported hardware rejected
+                status, _ = _post_json(base + "/api/cameras/0/controls", {"control": "evil", "value": 1})
+                self.assertEqual(status, 400)
+                status, _ = _post_json(base + "/api/cameras/0/controls", {"control": "brightness", "value": 10})
+                self.assertEqual(status, 422)
+                # presets save/load/delete by physical by-path key
+                status, saved = _post_json(base + "/api/calibration/presets", {"camera": 0, "name": "desk-left", "action": "save"})
+                self.assertEqual(status, 200)
+                self.assertEqual(saved["camera"], "/dev/v4l/by-path/pci-a")
+                status, _ = _post_json(base + "/api/calibration/presets", {"camera": 0, "name": "desk-left", "action": "load"})
+                self.assertEqual(status, 200)
+                with urllib.request.urlopen(base + "/api/calibration/presets", timeout=3) as r:
+                    all_presets = json.loads(r.read())["presets"]
+                    self.assertIn("desk-left", all_presets["/dev/v4l/by-path/pci-a"])
+                status, deleted = _post_json(base + "/api/calibration/presets", {"camera": 0, "name": "desk-left", "action": "delete"})
+                self.assertEqual(status, 200); self.assertTrue(deleted["deleted"])
+                status, _ = _post_json(base + "/api/calibration/presets", {"camera": 0, "name": "bad/name", "action": "save"})
+                self.assertEqual(status, 400)
+                # copy/reset endpoints work and degrade gracefully without devices
+                status, copied = _post_json(base + "/api/calibration/copy", {"from": 0, "to": 1})
+                self.assertEqual(status, 200); self.assertIn("skipped", copied)
+                status, reset = _post_json(base + "/api/calibration/reset", {"camera": 0})
+                self.assertEqual(status, 200); self.assertIn("applied", reset)
+                with urllib.request.urlopen(base + "/api/calibration", timeout=3) as r:
+                    cal = json.loads(r.read()); self.assertEqual(cal["version"], 1); self.assertEqual(len(cal["cameras"]), 2)
+                with urllib.request.urlopen(base + "/api/calibration?download=1", timeout=3) as r:
+                    self.assertIn("attachment", r.headers.get("Content-Disposition", ""))
+            finally:
+                server.shutdown(); server.server_close()
+        finally:
+            upstream.shutdown(); upstream.server_close()
+            os.environ.clear(); os.environ.update(old)
+
+
+if __name__ == "__main__":
+    unittest.main()
