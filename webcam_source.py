@@ -16,6 +16,7 @@ import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 CAMERA_NAME_RE = re.compile(r"^cam[0-9]+$")
@@ -77,6 +78,19 @@ def _fetch_json(url: str, timeout: float = 4.0) -> Any:
     return json.loads(data.decode("utf-8"))
 
 
+def _sysfs_model(device: Any) -> str:
+    if not isinstance(device, str) or not re.match(r"^/dev/video[0-9]+$", device):
+        return ""
+    devname = device.rsplit("/", 1)[-1]
+    try:
+        usb_dir = (Path("/sys/class/video4linux") / devname / "device").resolve(strict=True).parent
+        manufacturer = (usb_dir / "manufacturer").read_text(encoding="utf-8", errors="replace").strip()
+        product = (usb_dir / "product").read_text(encoding="utf-8", errors="replace").strip()
+        return " ".join(part for part in (manufacturer, product) if part).strip()
+    except Exception:
+        return ""
+
+
 def _bases() -> List[str]:
     cfg = config()
     bases: List[str] = []
@@ -111,7 +125,7 @@ def fetch_cameras() -> Tuple[List[Dict[str, Any]], Optional[str], Optional[str]]
                     "id": label,
                     "label": label,
                     "slot": slot,
-                    "model": cam.get("model") or "USB V4L2 Camera",
+                    "model": cam.get("model") or _sysfs_model(cam.get("device")) or "USB V4L2 Camera",
                     "by_path": cam.get("by_path") or "none",
                     "usb_port": cam.get("usb_port") or "none",
                     "id_path": cam.get("id_path") or "none",
