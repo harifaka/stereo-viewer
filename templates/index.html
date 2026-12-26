@@ -116,14 +116,48 @@
         .calibration-hint-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 14px; padding: 10px 14px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel-sunken); }
         .calibration-hint-row .action-button { min-height: 32px; padding: 0 11px; font-size: 12px; }
         .calibration-hint-copy { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.45; }
-        .target-preview { display: grid; min-height: 300px; place-items: center; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius); background: #fff; }
+        .target-preview { display: grid; min-height: 300px; place-items: center; overflow: auto; padding: 18px; border: 1px solid var(--line); border-radius: var(--radius); background: #fff; }
         .target-preview img { display: block; width: min(100%, 430px); height: auto; cursor: zoom-in; image-rendering: pixelated; }
-        .target-preview img:fullscreen { width: auto; height: auto; max-width: 100vw; max-height: 100vh; background: #fff; object-fit: contain; cursor: zoom-out; }
+        .target-preview img[hidden] { display: none; }
+        .target-preview img:fullscreen { width: auto; height: auto; max-width: 100vw; max-height: 100vh; background: #fff; object-fit: contain; cursor: zoom-out; image-rendering: pixelated; }
         .calibration-fields { display: grid; align-content: start; gap: 14px; }
         .calibration-fields label { display: grid; gap: 7px; color: var(--muted); font-size: 12px; font-weight: 550; }
-        .calibration-fields [hidden] { display: none; }
-        .checkerboard-only[hidden] { display: none; }
-        .calibration-fields input { width: 100%; }
+        .calibration-fields [hidden], .board-fields[hidden] { display: none; }
+        .checkerboard-only[hidden], .charuco-only[hidden], .board-only[hidden] { display: none !important; }
+        .board-fields { display: grid; gap: 14px; }
+        .calibration-fields input, .calibration-fields select { width: 100%; }
+        .quality-pill { display: inline-flex; align-items: center; min-height: 20px; padding: 2px 8px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); background: var(--panel-sunken); font-size: 10px; font-weight: 700; letter-spacing: .4px; white-space: nowrap; }
+        .quality-pill[data-level="green"] { border-color: #4ade8055; color: #b9f6ca; background: #12351d; }
+        .quality-pill[data-level="amber"] { border-color: #fbbf2455; color: #fde68a; background: #3a2d0d; }
+        .quality-pill[data-level="red"] { border-color: #f8717155; color: #fecaca; background: #3f1717; }
+        .calibration-feed[data-quality="green"] { border-color: #4ade8088; }
+        .calibration-feed[data-quality="amber"] { border-color: #fbbf2488; }
+        .calibration-feed[data-quality="red"] { border-color: #f8717188; }
+        .calibration-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+        .calibration-metrics[hidden] { display: none; }
+        .calibration-metric { padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--panel-sunken); }
+        .calibration-metric span { display: block; color: var(--subtle); font-size: 10px; font-weight: 650; letter-spacing: .4px; text-transform: uppercase; }
+        .calibration-metric strong { display: block; margin-top: 3px; color: var(--text); font-size: 12px; font-variant-numeric: tabular-nums; }
+        .calibration-diversity, .calibration-views { display: grid; gap: 9px; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--panel-sunken); }
+        .calibration-views[hidden] { display: none; }
+        .diversity-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; color: var(--muted); font-size: 12px; font-weight: 650; }
+        .diversity-head strong { color: var(--accent); font-variant-numeric: tabular-nums; }
+        .diversity-meter { height: 7px; overflow: hidden; border-radius: 999px; background: #0a0d0a; }
+        .diversity-meter > div { width: 0%; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #7dd3fc, var(--accent)); transition: width .25s ease; }
+        .diversity-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+        .diversity-label { display: block; margin-bottom: 5px; color: var(--subtle); font-size: 10px; font-weight: 650; letter-spacing: .3px; text-transform: uppercase; }
+        .diversity-bins { display: grid; gap: 4px; }
+        .diversity-bin { display: flex; align-items: center; justify-content: space-between; gap: 4px; min-height: 21px; padding: 2px 6px; border: 1px solid var(--line); border-radius: 5px; color: var(--muted); background: var(--panel); font-size: 10px; }
+        .diversity-bin.filled { border-color: #c7f36b44; color: var(--text); background: #1c2a16; }
+        .diversity-bin strong { color: var(--accent); font-size: 10px; font-variant-numeric: tabular-nums; }
+        .calibration-live-pose { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.4; }
+        .calibration-view-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 7px 8px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--panel); font-size: 11px; }
+        .calibration-view-row.outlier { border-color: #f8717166; background: #2a1515; }
+        .calibration-view-row.skew { border-color: #fbbf2455; }
+        .calibration-view-meta { display: grid; gap: 2px; min-width: 0; color: var(--muted); }
+        .calibration-view-meta strong { color: var(--text); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .calibration-view-row .action-button { min-height: 26px; padding: 0 8px; font-size: 10px; }
+        .charuco-quiet-note { margin-top: 10px; }
         .target-url { display: flex; gap: 8px; }
         .target-url input { min-width: 0; flex: 1; font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 12px; }
         .calibration-note, .calibration-status { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.55; }
@@ -169,6 +203,7 @@
             .calibration-monitor { grid-template-columns: 1fr; }
             .calibration-hint-row { align-items: flex-start; flex-direction: column; }
             .calibration-content { grid-template-columns: 1fr; }
+            .diversity-grid, .calibration-metrics { grid-template-columns: 1fr; }
             .target-preview { min-height: 230px; }
         }
     </style>
@@ -374,33 +409,65 @@
     <dialog id="cameraCalibration" aria-labelledby="calibrationTitle">
         <form class="settings-form" id="calibrationForm">
             <div class="settings-heading">
-                <div class="settings-heading-copy"><div class="section-kicker" data-i18n="stereoCalibration">Stereo calibration</div><h3 id="calibrationTitle" data-i18n="cameraCalibration">Camera calibration</h3><p class="settings-intro" data-i18n="calibrationIntro">Choose feature alignment for target-free relative depth, or a checkerboard for metric distance calibration.</p></div>
+                <div class="settings-heading-copy"><div class="section-kicker" data-i18n="stereoCalibration">Stereo calibration</div><h3 id="calibrationTitle" data-i18n="cameraCalibration">Camera calibration</h3><p class="settings-intro" data-i18n="calibrationIntro">Choose a ChArUco or checkerboard target for metric stereo calibration, or target-free feature alignment for relative depth.</p></div>
                 <button class="icon-button ghost dialog-close" id="closeCalibration" type="button" aria-label="Close" data-i18n-aria="close" title="Close" data-i18n-title="close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
             </div>
             <section class="calibration-monitor" aria-label="Calibration camera views" data-i18n-aria="calibrationMonitorLabel">
-                <article class="calibration-feed"><h4><span data-i18n="leftCameraLabel">Left camera</span><span data-i18n="dragBoardHint">DRAG TO HINT</span></h4><canvas id="calibrationLeftView" class="selectable" aria-label="Left camera calibration preview; drag around the full checkerboard" data-i18n-aria="leftCalibrationPreview"></canvas></article>
-                <article class="calibration-feed"><h4><span data-i18n="rightCameraLabel">Right camera</span><span data-i18n="dragBoardHint">DRAG TO HINT</span></h4><canvas id="calibrationRightView" class="selectable" aria-label="Right camera calibration preview; drag around the full checkerboard" data-i18n-aria="rightCalibrationPreview"></canvas></article>
+                <article class="calibration-feed"><h4><span data-i18n="leftCameraLabel">Left camera</span><span class="quality-pill" id="calibrationLeftQuality" data-level="idle">NO BOARD</span></h4><canvas id="calibrationLeftView" class="selectable" aria-label="Left camera calibration preview; drag around the full board" data-i18n-aria="leftCalibrationPreview"></canvas></article>
+                <article class="calibration-feed"><h4><span data-i18n="rightCameraLabel">Right camera</span><span class="quality-pill" id="calibrationRightQuality" data-level="idle">NO BOARD</span></h4><canvas id="calibrationRightView" class="selectable" aria-label="Right camera calibration preview; drag around the full board" data-i18n-aria="rightCalibrationPreview"></canvas></article>
                 <article class="calibration-feed"><h4><span data-i18n="stereoComposite">Stereo composite</span><span data-i18n="liveDisparity">LIVE DISPARITY</span></h4><canvas id="calibrationComposite" aria-label="Live stereo disparity composite" data-i18n-aria="calibrationCompositeLabel"></canvas></article>
             </section>
             <div class="calibration-fields">
-                <label for="calibrationMethod"><span data-i18n="calibrationMethodLabel">Calibration method</span><select id="calibrationMethod"><option value="checkerboard" data-i18n="checkerboardMetric">Checkerboard (metric distance)</option><option value="feature" data-i18n="featureAlignment">Feature alignment (no target)</option></select></label>
+                <label for="calibrationMethod"><span data-i18n="calibrationMethodLabel">Calibration method</span><select id="calibrationMethod"><option value="checkerboard" data-i18n="checkerboardMetric">Checkerboard (metric distance)</option><option value="charuco" data-i18n="charucoMetric">ChArUco board (metric distance, phone-friendly)</option><option value="feature" data-i18n="featureAlignment">Feature alignment (no target)</option></select></label>
                 <p class="calibration-note" id="featureCalibrationNote" data-i18n="featureCalibrationNote">No target needed. Aim both cameras at the same detailed scene and keep the rig fixed. One paired capture estimates relative alignment, not real-world scale.</p>
             </div>
-            <div class="calibration-hint-row checkerboard-only"><p class="calibration-hint-copy" data-i18n="boardHintTip">Drag a box around the entire board in either camera. The hint is optional and detection still searches the full image.</p><button class="action-button" id="clearBoardHints" type="button" data-i18n="clearBoardHints">Clear location hints</button></div>
+            <div class="calibration-hint-row board-only"><p class="calibration-hint-copy" data-i18n="boardHintTip">Drag a box around the entire board in either camera. The hint is optional and detection still searches the full image.</p><button class="action-button" id="clearBoardHints" type="button" data-i18n="clearBoardHints">Clear location hints</button></div>
             <div class="calibration-content">
                 <div class="calibration-fields">
-                    <label class="checkerboard-only"><span data-i18n="innerCornersColumns">Inner corners across</span><input id="boardColumns" type="number" min="4" max="15" value="9"></label>
-                    <label class="checkerboard-only"><span data-i18n="innerCornersRows">Inner corners down</span><input id="boardRows" type="number" min="4" max="12" value="6"></label>
-                    <label class="checkerboard-only"><span data-i18n="squareSize">Square size (mm)</span><input id="squareSizeMm" type="number" min="5" max="100" step="0.1" value="18"></label>
+                    <div class="board-fields checkerboard-only">
+                        <label for="boardColumns"><span data-i18n="innerCornersColumns">Inner corners across</span><input id="boardColumns" type="number" min="4" max="15" value="9"></label>
+                        <label for="boardRows"><span data-i18n="innerCornersRows">Inner corners down</span><input id="boardRows" type="number" min="4" max="12" value="6"></label>
+                        <label for="squareSizeMm"><span data-i18n="squareSize">Square size (mm)</span><input id="squareSizeMm" type="number" min="5" max="100" step="0.1" value="18"></label>
+                    </div>
+                    <div class="board-fields charuco-only">
+                        <label for="charucoSquaresAcross"><span data-i18n="charucoSquaresAcross">Squares across</span><input id="charucoSquaresAcross" type="number" min="3" max="15" value="7"></label>
+                        <label for="charucoSquaresDown"><span data-i18n="charucoSquaresDown">Squares down</span><input id="charucoSquaresDown" type="number" min="3" max="12" value="5"></label>
+                        <label for="charucoSquareSizeMm"><span data-i18n="charucoSquareSize">Square size (mm)</span><input id="charucoSquareSizeMm" type="number" min="5" max="100" step="0.1" value="12"></label>
+                        <label for="charucoMarkerRatio"><span data-i18n="charucoMarkerRatio">Marker-to-square ratio</span><input id="charucoMarkerRatio" type="number" min="0.4" max="0.9" step="0.01" value="0.72"></label>
+                        <label for="charucoDictionary"><span data-i18n="charucoDictionary">ArUco dictionary</span><select id="charucoDictionary"><option value="DICT_4X4_50">DICT_4X4_50</option><option value="DICT_5X5_100">DICT_5X5_100</option><option value="DICT_6X6_250">DICT_6X6_250</option></select></label>
+                    </div>
+                    <label class="board-only" for="maxSkewMs"><span data-i18n="maxSkewMs">Max timestamp skew (ms)</span><input id="maxSkewMs" type="number" min="0" max="5000" step="1" value="50"></label>
                     <p class="calibration-note checkerboard-only" data-i18n="calibrationTargetTip">Print at actual size, or show the pattern full-screen on a phone. For a screen, measure one displayed square with a ruler and enter that real size.</p>
-                    <div class="target-url checkerboard-only"><input id="mobileTargetUrl" aria-label="Phone target URL" data-i18n-aria="phoneTargetUrl" type="url" spellcheck="false"><button class="action-button" id="copyTargetUrl" type="button" data-i18n="copy">Copy</button></div>
-                    <div class="calibration-actions checkerboard-only"><a class="action-button" id="openPhoneTarget" href="/calibration-target.svg" target="_blank" rel="noopener" data-i18n="openTarget">Open target</a><a class="action-button" id="downloadTargetPdf" href="/calibration-target.pdf" download data-i18n="downloadPdf">Download PDF</a><button class="action-button" id="fullscreenTarget" type="button" data-i18n="fullscreenTarget">Full-screen target</button><button class="action-button" id="printTarget" type="button" data-i18n="printTarget">Print target</button></div>
-                    <p class="calibration-note checkerboard-only" data-i18n="phoneNetworkTip">For phone access, replace localhost with this PC's local network address, and keep both devices on the same Wi-Fi.</p>
+                    <p class="calibration-note charuco-only" data-i18n="charucoTargetTip">Partial board visibility is supported (6+ shared corners). The ChArUco preview has a white quiet zone of at least one square; use the display scale check before recording views.</p>
+                    <div class="target-url board-only"><input id="mobileTargetUrl" aria-label="Phone target URL" data-i18n-aria="phoneTargetUrl" type="url" spellcheck="false"><button class="action-button" id="copyTargetUrl" type="button" data-i18n="copy">Copy</button></div>
+                    <div class="calibration-actions board-only"><a class="action-button" id="openPhoneTarget" href="/calibration-target-view" target="_blank" rel="noopener" data-i18n="openTarget">Open target</a><a class="action-button" id="showOnPhoneTarget" href="/calibration-target-view" target="_blank" rel="noopener" data-i18n="showOnPhone">Show on phone / display</a><a class="action-button checkerboard-only" id="downloadTargetPdf" href="/calibration-target.pdf" download data-i18n="downloadPdf">Download PDF</a><button class="action-button" id="fullscreenTarget" type="button" data-i18n="fullscreenTarget">Full-screen target</button><button class="action-button checkerboard-only" id="printTarget" type="button" data-i18n="printTarget">Print target</button></div>
+                    <p class="calibration-note board-only" data-i18n="phoneNetworkTip">For phone access, replace localhost with this PC's local network address, and keep both devices on the same Wi-Fi.</p>
                     <p class="calibration-status" id="calibrationStatus" role="status" data-i18n="calibrationNotStarted">No calibration views captured.</p>
+                    <div class="calibration-metrics" id="calibrationMetrics" hidden></div>
                     <p class="settings-error" id="calibrationError" role="alert"></p>
-                    <div class="calibration-actions"><button class="action-button primary" id="captureCalibration" type="button" disabled data-i18n="captureBoardView">Capture board view</button><button class="action-button" id="resetCalibration" type="button" data-i18n="resetCalibration">Reset calibration</button></div>
+                    <div class="calibration-actions"><button class="action-button primary" id="captureCalibration" type="button" disabled data-i18n="captureBoardView">Capture board view</button><button class="action-button" id="inspectOutliers" type="button" data-i18n="inspectOutliers">Inspect / drop outlier frames</button><button class="action-button" id="resetCalibration" type="button" data-i18n="resetCalibration">Reset calibration</button></div>
+                    <section class="calibration-diversity" id="calibrationDiversity" aria-label="Pose diversity progress">
+                        <div class="diversity-head"><span data-i18n="poseDiversity">Pose diversity</span><strong id="calibrationDiversityScore">0%</strong></div>
+                        <div class="diversity-meter"><div id="calibrationDiversityBar"></div></div>
+                        <div class="diversity-grid">
+                            <div><span class="diversity-label" data-i18n="quadrantCoverage">Quadrant coverage</span><div class="diversity-bins" id="diversityQuadrants"></div></div>
+                            <div><span class="diversity-label" data-i18n="tiltCoverage">Tilt coverage</span><div class="diversity-bins" id="diversityTilts"></div></div>
+                            <div><span class="diversity-label" data-i18n="distanceCoverage">Distance coverage</span><div class="diversity-bins" id="diversityDistances"></div></div>
+                        </div>
+                        <p class="calibration-live-pose" id="calibrationLivePose"></p>
+                    </section>
+                    <section class="calibration-views" id="calibrationViewsPanel" hidden>
+                        <div class="diversity-head"><span data-i18n="capturedFrames">Captured frames</span><span id="calibrationViewsSummary"></span></div>
+                        <div id="calibrationViewsList"></div>
+                    </section>
                 </div>
-                <div class="target-preview checkerboard-only"><img id="checkerboardTarget" src="/calibration-target.svg" alt="Printable stereo calibration checkerboard" data-i18n-alt="checkerboardAlt" title="Open full screen" data-i18n-title="openFullscreen" tabindex="0" role="button"></div>
+                <div>
+                    <div class="target-preview board-only">
+                        <img id="checkerboardTarget" src="/calibration-target.svg" alt="Printable stereo calibration checkerboard" data-i18n-alt="checkerboardAlt" title="Open full screen" data-i18n-title="openFullscreen" tabindex="0" role="button">
+                        <img id="charucoBoardTarget" src="/calibration-target.svg?target=charuco" alt="ChArUco stereo calibration board" data-i18n-alt="charucoAlt" title="Open full screen" data-i18n-title="openFullscreen" tabindex="0" role="button" hidden>
+                    </div>
+                    <p class="calibration-note charuco-quiet-note charuco-only" data-i18n="charucoQuietNote">White border: quiet zone ≥ 1 square. Each square is rendered at the configured physical size in print/display mode.</p>
+                </div>
             </div>
             <div class="modal-actions"><button class="action-button" id="doneCalibration" type="button" data-i18n="done">Done</button></div>
         </form>
@@ -437,11 +504,18 @@
         const measurementReadout = document.getElementById('measurementReadout');
         const cameraCalibration = document.getElementById('cameraCalibration');
         const checkerboardTarget = document.getElementById('checkerboardTarget');
+        const charucoBoardTarget = document.getElementById('charucoBoardTarget');
         const mobileTargetUrl = document.getElementById('mobileTargetUrl');
         const calibrationLeftView = document.getElementById('calibrationLeftView');
         const calibrationRightView = document.getElementById('calibrationRightView');
         const calibrationComposite = document.getElementById('calibrationComposite');
         const calibrationMethod = document.getElementById('calibrationMethod');
+        const calibrationLeftQuality = document.getElementById('calibrationLeftQuality');
+        const calibrationRightQuality = document.getElementById('calibrationRightQuality');
+        const calibrationMetrics = document.getElementById('calibrationMetrics');
+        const calibrationViewsPanel = document.getElementById('calibrationViewsPanel');
+        const calibrationViewsList = document.getElementById('calibrationViewsList');
+        const calibrationViewsSummary = document.getElementById('calibrationViewsSummary');
         const leftPoseOverlay = document.getElementById('leftPoseOverlay');
         const rightPoseOverlay = document.getElementById('rightPoseOverlay');
         const compositePoseOverlay = document.getElementById('compositePoseOverlay');
@@ -464,11 +538,22 @@
             measurement: ['Point distance', 'Pont távolsága'], measurementPrompt: ['Click the map to measure', 'Kattints a térképre a méréshez'], measurementOverlayLabel: ['Select a point to measure distance', 'Válassz pontot a távolság méréséhez'],
                         measurementCalculating: ['Calculating…', 'Számítás…'],
             cameraCalibration: ['Camera calibration', 'Kamerakalibrálás'], stereoCalibration: ['Stereo calibration', 'Sztereó kalibrálás'], checkerboardCalibration: ['Checkerboard calibration', 'Sakktáblás kalibrálás'],
-            calibrationMethodLabel: ['Calibration method', 'Kalibrálási módszer'], checkerboardMetric: ['Checkerboard (metric distance)', 'Sakktábla (valós távolságmérés)'], featureAlignment: ['Feature alignment (no target)', 'Jellegpont-illesztés (céltábla nélkül)'],
+            calibrationMethodLabel: ['Calibration method', 'Kalibrálási módszer'], checkerboardMetric: ['Checkerboard (metric distance)', 'Sakktábla (valós távolságmérés)'], charucoMetric: ['ChArUco board (metric distance, phone-friendly)', 'ChArUco tábla (valós távolságmérés, telefonbarát)'], featureAlignment: ['Feature alignment (no target)', 'Jellegpont-illesztés (céltábla nélkül)'],
+            charucoSquaresAcross: ['Squares across', 'Négyzetek vízszintesen'], charucoSquaresDown: ['Squares down', 'Négyzetek függőlegesen'], charucoSquareSize: ['Square size (mm)', 'Négyzetméret (mm)'], charucoMarkerRatio: ['Marker-to-square ratio', 'Jelölő-négyzet arány'], charucoDictionary: ['ArUco dictionary', 'ArUco szótár'],
+            charucoTargetTip: ['Partial board visibility is supported (6+ shared corners). The ChArUco preview has a white quiet zone of at least one square; use the display scale check before recording views.', 'Részlegesen látható tábla is támogatott (legalább 6 közös sarok). A ChArUco előnézet legalább egy négyzet széles fehér csendes zónával rendelkezik; a nézetek rögzítése előtt ellenőrizd a kijelző méretarányát.'],
+            charucoQuietNote: ['White border: quiet zone ≥ 1 square. Each square is rendered at the configured physical size in print/display mode.', 'Fehér szegély: csendes zóna ≥ 1 négyzet. Nyomtatásban/kijelzésen minden négyzet a beállított valós méretben jelenik meg.'],
+            charucoAlt: ['ChArUco stereo calibration board', 'ChArUco sztereó kalibrációs tábla'], maxSkewMs: ['Max timestamp skew (ms)', 'Max. időbélyeg-eltérés (ms)'],
+            showOnPhone: ['Show on phone / display', 'Megjelenítés telefonon / kijelzőn'],
+            qualityIdle: ['NO BOARD', 'NINCS TÁBLA'], qualityGood: ['GOOD', 'JÓ'], qualityAmber: ['CHECK', 'ELLENŐRIZD'], qualityRed: ['POOR', 'GYENGE'],
+            poseDiversity: ['Pose diversity', 'Pózváltozatosság'], quadrantCoverage: ['Quadrant coverage', 'Negyedek lefedettsége'], tiltCoverage: ['Tilt coverage', 'Dőlésszög-lefedettség'], distanceCoverage: ['Distance coverage', 'Távolság-lefedettség'],
+            livePose: ['Live pose: {quadrant}, tilt {tilt}°, {distance}', 'Élő póz: {quadrant}, dőlés {tilt}°, {distance}'], livePoseMissing: ['Live pose: waiting for board detection.', 'Élő póz: várakozás táblaérzékelésre.'],
+            capturedFrames: ['Captured frames', 'Rögzített nézetek'], inspectOutliers: ['Inspect / drop outlier frames', 'Kiugró nézetek megtekintése / törlése'], dropFrame: ['Drop', 'Törlés'], dropFrameConfirm: ['Drop calibration frame #{index}?', 'Törlöd a(z) #{index}. kalibrációs nézetet?'],
+            outlierBadge: ['OUTLIER', 'KIUGRO'], skewBadge: ['SKEW', 'ELTÉRÉS'], inlierBadge: ['INLIER', 'ELFOGADVA'], viewQuality: ['quality', 'minőség'], framesRejected: ['Outliers rejected: {count}', 'Elvetett kiugró nézetek: {count}'],
+            metricBaseline: ['Baseline', 'Bázistávolság'], metricRms: ['RMS error', 'RMS hiba'], metricInliers: ['Inlier ratio', 'Inlier arány'], metricEuler: ['Euler roll / pitch / yaw', 'Euler billenés / bólintás / forgás'], metricBaselineVector: ['Baseline vector t (mm)', 'Bázisvektor t (mm)'], metricViews: ['Inlier views', 'Inlier nézetek'],
             featureCalibrationNote: ['No target needed. Aim both cameras at the same detailed scene and keep the rig fixed. One paired capture estimates relative alignment, not real-world scale.', 'Nem kell céltábla. Irányítsd mindkét kamerát ugyanarra a részletgazdag jelenetre, és ne mozdítsd el az állványt. Egy képpár relatív illesztést becsül, valós méretarányt nem.'], calibrateFeature: ['Align from current pair', 'Illesztés az aktuális képpárból'],
             featureCalibrationReady: ['Feature aligned: {inliers} of {matches} matches accepted at {width} × {height}. Relative disparity only; no metric distance.', 'Jellegpontok illesztve: {matches} párból {inliers} elfogadva, {width} × {height} felbontáson. Csak relatív parallaxis; valós távolság nem mérhető.'],
-            calibrationMonitorLabel: ['Calibration camera views', 'Kalibrációs kameranézetek'], leftCalibrationPreview: ['Left camera calibration preview; drag around the full checkerboard', 'Bal kamera kalibrációs előnézete; húzz keretet a teljes sakktábla köré'], rightCalibrationPreview: ['Right camera calibration preview; drag around the full checkerboard', 'Jobb kamera kalibrációs előnézete; húzz keretet a teljes sakktábla köré'], calibrationCompositeLabel: ['Live stereo disparity composite', 'Élő sztereó parallaxis-kompozit'], dragBoardHint: ['DRAG TO HINT', 'HÚZD A KERETET'], stereoComposite: ['Stereo composite', 'Sztereó kompozit'], liveDisparity: ['LIVE DISPARITY', 'ÉLŐ PARALLAXIS'], boardHintTip: ['Drag a box around the entire board in either camera. The hint is optional and detection still searches the full image.', 'Húzz keretet a teljes tábla köré bármelyik kameraképen. A tipp nem kötelező; a keresés a teljes képen is lefut.'], clearBoardHints: ['Clear location hints', 'Helytippek törlése'],
-            calibrationIntro: ['Choose target-free feature alignment for relative depth, or checkerboard calibration for measured real-world distances.', 'Válassz céltábla nélküli jellegpont-illesztést relatív mélységhez, vagy sakktáblás kalibrálást a valós távolságok méréséhez.'],
+            calibrationMonitorLabel: ['Calibration camera views', 'Kalibrációs kameranézetek'], leftCalibrationPreview: ['Left camera calibration preview with detected board overlay; drag around the full board', 'Bal kamera kalibrációs előnézete érzékelt tábla-overlayjel; húzz keretet a teljes tábla köré'], rightCalibrationPreview: ['Right camera calibration preview with detected board overlay; drag around the full board', 'Jobb kamera kalibrációs előnézete érzékelt tábla-overlayjel; húzz keretet a teljes tábla köré'], calibrationCompositeLabel: ['Live stereo disparity composite', 'Élő sztereó parallaxis-kompozit'], dragBoardHint: ['DRAG TO HINT', 'HÚZD A KERETET'], stereoComposite: ['Stereo composite', 'Sztereó kompozit'], liveDisparity: ['LIVE DISPARITY', 'ÉLŐ PARALLAXIS'], boardHintTip: ['Drag a box around the entire board in either camera. The hint is optional and detection still searches the full image.', 'Húzz keretet a teljes tábla köré bármelyik kameraképen. A tipp nem kötelező; a keresés a teljes képen is lefut.'], clearBoardHints: ['Clear location hints', 'Helytippek törlése'],
+            calibrationIntro: ['Choose a ChArUco or checkerboard target for metric stereo calibration, or target-free feature alignment for relative depth.', 'Válassz ChArUco vagy sakktábla céltáblát a valós távolságú sztereó kalibráláshoz, vagy céltábla nélküli jellegpont-illesztést a relatív mélységhez.'],
             innerCornersColumns: ['Inner corners across', 'Belső sarkok vízszintesen'], innerCornersRows: ['Inner corners down', 'Belső sarkok függőlegesen'], squareSize: ['Square size (mm)', 'Négyzetméret (mm)'],
             calibrationTargetTip: ['Print at actual size, or show the pattern full-screen on a phone. For a screen, measure one displayed square with a ruler and enter that real size.', 'Nyomtasd tényleges méretben, vagy jelenítsd meg teljes képernyőn telefonon. Kijelzőnél mérd meg vonalzóval a négyzet tényleges méretét, és azt add meg.'],
             phoneTargetUrl: ['Phone target URL', 'Telefonos céltábla URL-je'], copy: ['Copy', 'Másolás'], openTarget: ['Open target', 'Céltábla megnyitása'], downloadPdf: ['Download PDF', 'PDF letöltése'], fullscreenTarget: ['Full-screen target', 'Céltábla teljes képernyőn'], printTarget: ['Print target', 'Céltábla nyomtatása'],
@@ -535,6 +620,12 @@
         let calibrationPreviewFrame = 0;
         let calibrationPreviewLastDraw = 0;
         let calibrationRoiDrag = null;
+        let calibrationDetection = { left: null, right: null, ready: false, timestamp: 0 };
+        let calibrationDetectionInFlight = false;
+        let calibrationDetectionLastPoll = 0;
+        let calibrationMethodValue = 'checkerboard';
+        let calibrationViewsOpen = false;
+        let calibrationStatusData = null;
         let appliedSettings = {
             minDisparity: 0,
             numDisparities: 64,
@@ -1107,37 +1198,120 @@
             return new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.78));
         }
 
-        function calibrationTargetUrl() {
-            const target = new URL('/calibration-target.svg', location.origin);
-            target.search = new URLSearchParams({
+        function calibrationBoardQuery(method = calibrationMethod.value) {
+            if (method === 'charuco') {
+                return {
+                    target: 'charuco',
+                    squaresAcross: document.getElementById('charucoSquaresAcross').value,
+                    squaresDown: document.getElementById('charucoSquaresDown').value,
+                    squareSizeMm: document.getElementById('charucoSquareSizeMm').value,
+                    markerRatio: document.getElementById('charucoMarkerRatio').value,
+                    dictionary: document.getElementById('charucoDictionary').value
+                };
+            }
+            return {
+                target: 'checkerboard',
                 columns: document.getElementById('boardColumns').value,
                 rows: document.getElementById('boardRows').value,
                 squareSizeMm: document.getElementById('squareSizeMm').value
-            });
+            };
+        }
+
+        function calibrationTargetUrl() {
+            const target = new URL('/calibration-target.svg', location.origin);
+            target.search = new URLSearchParams(calibrationBoardQuery());
             return target;
         }
 
-        function updateCalibrationTarget() {
-            const target = calibrationTargetUrl();
-            checkerboardTarget.src = `${target.href}&v=${Date.now()}`;
-            const pdfTarget = new URL('/calibration-target.pdf', location.origin);
-            pdfTarget.search = target.search;
-            document.getElementById('downloadTargetPdf').href = pdfTarget.href;
+        function calibrationDisplayUrl(extra = {}) {
+            const display = new URL('/calibration-target-view', location.origin);
+            const query = new URLSearchParams(calibrationBoardQuery());
+            Object.entries(extra).forEach(([key, value]) => query.set(key, value));
             const enteredUrl = mobileTargetUrl.value.trim();
             if (enteredUrl) {
                 try {
                     const edited = new URL(enteredUrl);
-                    target.protocol = edited.protocol;
-                    target.host = edited.host;
+                    display.protocol = edited.protocol;
+                    display.host = edited.host;
                 } catch (error) {
-                    mobileTargetUrl.value = target.href;
+                    mobileTargetUrl.value = display.href;
                 }
             }
-            mobileTargetUrl.value = target.href;
-            document.getElementById('openPhoneTarget').href = target.href;
+            display.search = query;
+            return display;
         }
 
-        function drawCalibrationCamera(canvas, video, roi) {
+        function updateCalibrationTarget() {
+            const method = calibrationMethod.value;
+            const target = calibrationTargetUrl();
+            checkerboardTarget.hidden = method !== 'checkerboard';
+            charucoBoardTarget.hidden = method !== 'charuco';
+            if (method === 'checkerboard') {
+                checkerboardTarget.src = `${target.href}&v=${Date.now()}`;
+                const pdfTarget = new URL('/calibration-target.pdf', location.origin);
+                pdfTarget.search = target.search;
+                document.getElementById('downloadTargetPdf').href = pdfTarget.href;
+            } else if (method === 'charuco') {
+                charucoBoardTarget.src = `${target.href}&v=${Date.now()}`;
+            }
+            const display = calibrationDisplayUrl();
+            const displayFullscreen = calibrationDisplayUrl({ fullscreen: '1' });
+            mobileTargetUrl.value = display.href;
+            document.getElementById('openPhoneTarget').href = display.href;
+            document.getElementById('showOnPhoneTarget').href = displayFullscreen.href;
+        }
+
+        function activeTargetImage() {
+            return calibrationMethod.value === 'charuco' ? charucoBoardTarget : checkerboardTarget;
+        }
+
+        function detectionQuality(detection) {
+            if (!detection || !detection.found) return { level: 'idle', message: '' };
+            const quality = detection.quality || {};
+            const level = quality.level === 'green' || quality.level === 'amber' || quality.level === 'red'
+                ? quality.level : 'red';
+            return { level, message: quality.message || '' };
+        }
+
+        function updateQualityIndicators() {
+            const method = calibrationMethod.value;
+            const boardMode = method === 'checkerboard' || method === 'charuco';
+            const left = boardMode ? calibrationDetection.left : null;
+            const right = boardMode ? calibrationDetection.right : null;
+            const leftQuality = detectionQuality(left);
+            const rightQuality = detectionQuality(right);
+            const labels = { idle: 'qualityIdle', green: 'qualityGood', amber: 'qualityAmber', red: 'qualityRed' };
+            for (const [element, quality, canvas] of [
+                [calibrationLeftQuality, leftQuality, calibrationLeftView],
+                [calibrationRightQuality, rightQuality, calibrationRightView]
+            ]) {
+                element.dataset.level = quality.level;
+                element.textContent = translate(labels[quality.level]);
+                const feed = canvas.closest('.calibration-feed');
+                if (feed) {
+                    if (quality.level === 'idle') feed.removeAttribute('data-quality');
+                    else feed.dataset.quality = quality.level;
+                }
+            }
+            const livePose = document.getElementById('calibrationLivePose');
+            if (!boardMode) {
+                livePose.textContent = '';
+            } else {
+                const pose = (left && left.found && left.pose) || (right && right.found && right.pose) || null;
+                if (pose) {
+                    livePose.textContent = translate('livePose', {
+                        quadrant: pose.quadrant || '-',
+                        tilt: pose.tiltDeg ?? 0,
+                        distance: pose.distanceBin || '-'
+                    }) + (calibrationDetection.ready ? '' : method === 'charuco' && boardMode ? ' · ' + (calibrationDetection.left?.quality?.message || '') : '');
+                } else {
+                    livePose.textContent = translate('livePoseMissing');
+                }
+            }
+            if (!cameraCalibration.open) return;
+        }
+
+        function drawCalibrationCamera(canvas, video, roi, detection, method) {
             const { width, height } = frameSize(video);
             if (!width || !height) return;
             if (canvas.width !== width || canvas.height !== height) {
@@ -1166,6 +1340,52 @@
                 );
                 context.restore();
             }
+            if (!detection || !detection.found || !detection.corners?.length) return;
+            const level = detectionQuality(detection).level;
+            const color = level === 'green' ? '#4ade80' : level === 'amber' ? '#fbbf24' : '#f87171';
+            const radius = Math.max(2, canvas.width / 240);
+            const fontSize = Math.max(9, Math.round(canvas.width / 42));
+            const font = `700 ${fontSize}px ui-monospace, Consolas, monospace`;
+            context.save();
+            context.lineWidth = Math.max(1.5, canvas.width / 360);
+            context.font = font;
+            context.textBaseline = 'bottom';
+            if (method === 'checkerboard') {
+                context.strokeStyle = color;
+                detection.corners.forEach(([x, y]) => {
+                    context.beginPath();
+                    context.arc(x * canvas.width, y * canvas.height, radius, 0, Math.PI * 2);
+                    context.stroke();
+                    context.fillStyle = color;
+                    context.beginPath();
+                    context.arc(x * canvas.width, y * canvas.height, radius * 0.55, 0, Math.PI * 2);
+                    context.fill();
+                });
+            } else {
+                const ids = detection.ids || [];
+                detection.corners.forEach(([x, y], index) => {
+                    const px = x * canvas.width;
+                    const py = y * canvas.height;
+                    context.strokeStyle = color;
+                    context.beginPath();
+                    context.arc(px, py, radius, 0, Math.PI * 2);
+                    context.stroke();
+                    context.fillStyle = color;
+                    context.beginPath();
+                    context.arc(px, py, radius * 0.5, 0, Math.PI * 2);
+                    context.fill();
+                    const id = ids[index];
+                    if (id !== undefined) {
+                        const label = `#${id}`;
+                        const textWidth = context.measureText(label).width;
+                        context.fillStyle = 'rgba(7, 10, 8, .78)';
+                        context.fillRect(px + radius + 1, py - radius - 2 - fontSize, textWidth + 5, fontSize + 3);
+                        context.fillStyle = '#f4faec';
+                        context.fillText(label, px + radius + 3, py - radius);
+                    }
+                });
+            }
+            context.restore();
         }
 
         function drawCalibrationComposite() {
@@ -1181,16 +1401,93 @@
             }
         }
 
+        function appendBoardParams(form, method) {
+            if (method === 'checkerboard') {
+                form.append('columns', document.getElementById('boardColumns').value);
+                form.append('rows', document.getElementById('boardRows').value);
+                form.append('squareSizeMm', document.getElementById('squareSizeMm').value);
+            } else if (method === 'charuco') {
+                form.append('squaresAcross', document.getElementById('charucoSquaresAcross').value);
+                form.append('squaresDown', document.getElementById('charucoSquaresDown').value);
+                form.append('squareSizeMm', document.getElementById('charucoSquareSizeMm').value);
+                form.append('markerRatio', document.getElementById('charucoMarkerRatio').value);
+                form.append('dictionary', document.getElementById('charucoDictionary').value);
+            }
+            form.append('maxSkewMs', document.getElementById('maxSkewMs').value);
+            form.append('rois', JSON.stringify(calibrationRois));
+        }
+
+        function calibrationBlob(source, maxWidth = 640) {
+            const { width, height } = frameSize(source);
+            if (!width || !height) return Promise.resolve(null);
+            const scale = Math.min(1, maxWidth / width);
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.max(1, Math.round(width * scale));
+            canvas.height = Math.max(1, Math.round(height * scale));
+            canvas.getContext('2d').drawImage(source, 0, 0, canvas.width, canvas.height);
+            return new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.72));
+        }
+
+        async function pollCalibrationDetection() {
+            if (calibrationDetectionInFlight || !cameraCalibration.open) return;
+            const method = calibrationMethod.value;
+            if (method === 'feature' || !capturing) {
+                calibrationDetection = { left: null, right: null, ready: false, timestamp: Date.now() };
+                updateQualityIndicators();
+                return;
+            }
+            const leftSource = cameraFrame('left');
+            const rightSource = cameraFrame('right');
+            if (!frameSize(leftSource).width || !frameSize(rightSource).width) return;
+            calibrationDetectionInFlight = true;
+            try {
+                const [leftBlob, rightBlob] = await Promise.all([
+                    calibrationBlob(leftSource),
+                    calibrationBlob(rightSource)
+                ]);
+                if (!leftBlob || !rightBlob) return;
+                const form = new FormData();
+                form.append('left', leftBlob, 'left-detect.jpg');
+                form.append('right', rightBlob, 'right-detect.jpg');
+                form.append('method', method);
+                appendBoardParams(form, method);
+                const response = await fetch('/api/stereo-calibration/detect', { method: 'POST', body: form });
+                if (!response.ok) return;
+                const result = await response.json();
+                if (!cameraCalibration.open || calibrationMethod.value !== method) return;
+                calibrationDetection = {
+                    left: result.left,
+                    right: result.right,
+                    ready: Boolean(result.ready),
+                    commonCorners: result.commonCorners,
+                    timestamp: Date.now()
+                };
+                updateQualityIndicators();
+            } catch (error) {
+                // Live detection is best-effort; capture still reports actionable errors.
+            } finally {
+                calibrationDetectionInFlight = false;
+            }
+        }
+
         function renderCalibrationPreviews(timestamp) {
             if (!cameraCalibration.open) {
                 calibrationPreviewFrame = 0;
                 return;
             }
             if (timestamp - calibrationPreviewLastDraw >= 120) {
-                drawCalibrationCamera(calibrationLeftView, cameraFrame('left'), calibrationRois.left);
-                drawCalibrationCamera(calibrationRightView, cameraFrame('right'), calibrationRois.right);
+                const method = calibrationMethod.value;
+                const boardMode = method === 'checkerboard' || method === 'charuco';
+                const leftDetection = boardMode ? calibrationDetection.left : null;
+                const rightDetection = boardMode ? calibrationDetection.right : null;
+                drawCalibrationCamera(calibrationLeftView, cameraFrame('left'), calibrationRois.left, leftDetection, method);
+                drawCalibrationCamera(calibrationRightView, cameraFrame('right'), calibrationRois.right, rightDetection, method);
                 drawCalibrationComposite();
                 calibrationPreviewLastDraw = timestamp;
+                if (timestamp - calibrationDetectionLastPoll >= 650 && !calibrationDetectionInFlight) {
+                    calibrationDetectionLastPoll = timestamp;
+                    pollCalibrationDetection();
+                }
             }
             calibrationPreviewFrame = requestAnimationFrame(renderCalibrationPreviews);
         }
@@ -1198,6 +1495,7 @@
         function startCalibrationPreviews() {
             if (!calibrationPreviewFrame) {
                 calibrationPreviewLastDraw = 0;
+                calibrationDetectionLastPoll = 0;
                 calibrationPreviewFrame = requestAnimationFrame(renderCalibrationPreviews);
             }
         }
@@ -1205,6 +1503,8 @@
         function stopCalibrationPreviews() {
             if (calibrationPreviewFrame) cancelAnimationFrame(calibrationPreviewFrame);
             calibrationPreviewFrame = 0;
+            calibrationDetection = { left: null, right: null, ready: false, timestamp: 0 };
+            updateQualityIndicators();
         }
 
         function updateCalibrationRoiFromPointer(event) {
@@ -1239,19 +1539,142 @@
         }
 
         function updateCalibrationMethodUi() {
-            const featureMode = calibrationMethod.value === 'feature';
+            const method = calibrationMethod.value;
+            calibrationMethodValue = method;
             document.querySelectorAll('.checkerboard-only').forEach(element => {
-                element.hidden = featureMode;
+                element.hidden = method !== 'checkerboard';
             });
-            document.getElementById('featureCalibrationNote').hidden = !featureMode;
+            document.querySelectorAll('.charuco-only').forEach(element => {
+                element.hidden = method !== 'charuco';
+            });
+            document.querySelectorAll('.board-only').forEach(element => {
+                element.hidden = method === 'feature';
+            });
+            document.getElementById('featureCalibrationNote').hidden = method !== 'feature';
             const captureButton = document.getElementById('captureCalibration');
-            captureButton.dataset.i18n = featureMode ? 'calibrateFeature' : 'captureBoardView';
+            captureButton.dataset.i18n = method === 'feature' ? 'calibrateFeature' : 'captureBoardView';
             captureButton.textContent = translate(captureButton.dataset.i18n);
+            updateQualityIndicators();
+        }
+
+        function updateDiversityPanel(diversity) {
+            const score = Math.max(0, Math.min(100, Number(diversity?.score ?? 0)));
+            document.getElementById('calibrationDiversityScore').textContent = `${Math.round(score)}%`;
+            document.getElementById('calibrationDiversityBar').style.width = `${score}%`;
+            const renderBins = (container, bins) => {
+                container.replaceChildren();
+                Object.entries(bins || {}).forEach(([label, count]) => {
+                    const row = document.createElement('div');
+                    row.className = `diversity-bin${Number(count) > 0 ? ' filled' : ''}`;
+                    const name = document.createElement('span');
+                    name.textContent = label;
+                    const value = document.createElement('strong');
+                    value.textContent = String(count ?? 0);
+                    row.append(name, value);
+                    container.append(row);
+                });
+            };
+            renderBins(document.getElementById('diversityQuadrants'), diversity?.quadrants?.bins);
+            renderBins(document.getElementById('diversityTilts'), diversity?.tilt?.bins);
+            renderBins(document.getElementById('diversityDistances'), diversity?.distance?.bins);
+        }
+
+        function createMetricCard(label, value) {
+            const card = document.createElement('div');
+            card.className = 'calibration-metric';
+            const labelElement = document.createElement('span');
+            labelElement.textContent = label;
+            const valueElement = document.createElement('strong');
+            valueElement.textContent = value;
+            card.append(labelElement, valueElement);
+            return card;
+        }
+
+        function updateCalibrationMetrics(result) {
+            calibrationMetrics.replaceChildren();
+            if (!result.calibrated || result.method === 'feature' || (!result.extrinsics && result.baselineMm == null)) {
+                calibrationMetrics.hidden = true;
+                return;
+            }
+            const extrinsics = result.extrinsics || {};
+            const baseline = Number(result.baselineMm ?? extrinsics.baselineMm ?? 0);
+            const rms = Number(result.rmsError ?? extrinsics.rmsError ?? 0);
+            const inlierRatio = Number(result.inlierRatio ?? extrinsics.inlierRatio ?? 1);
+            const euler = result.eulerDeg || extrinsics.eulerDeg || {};
+            const baselineVector = extrinsics.t || result.t || [0, 0, 0];
+            const inlierCount = (result.inlierViewIndices || []).length;
+            const outlierCount = (result.outlierViewIndices || []).length;
+            const cards = [
+                createMetricCard(`${translate('metricBaseline')} / ${translate('metricRms')}`, `${baseline.toFixed(2)} mm · ${rms.toFixed(3)} px`),
+                createMetricCard(`${translate('metricInliers')} / ${translate('metricViews')}`, `${(inlierRatio * 100).toFixed(1)}%${inlierCount ? ` · ${inlierCount}` : ''}${outlierCount ? ` · ${translate('framesRejected', { count: outlierCount })}` : ''}`),
+                createMetricCard(translate('metricEuler'), `${Number(euler.roll ?? 0).toFixed(2)}° / ${Number(euler.pitch ?? 0).toFixed(2)}° / ${Number(euler.yaw ?? 0).toFixed(2)}°`),
+                createMetricCard(translate('metricBaselineVector'), `[${baselineVector.map(value => Number(value).toFixed(2)).join(', ')}] mm`)
+            ];
+            calibrationMetrics.append(...cards);
+            calibrationMetrics.hidden = false;
+        }
+
+        function viewQualityBadge(level) {
+            const quality = level === 'green' || level === 'amber' || level === 'red' ? level : 'idle';
+            const key = { green: 'qualityGood', amber: 'qualityAmber', red: 'qualityRed', idle: 'qualityIdle' }[quality];
+            const badge = document.createElement('span');
+            badge.className = 'quality-pill';
+            badge.dataset.level = quality;
+            badge.textContent = translate(key);
+            return badge;
+        }
+
+        function renderCalibrationViews(result) {
+            const views = Array.isArray(result.views) ? result.views : [];
+            const outliers = views.filter(view => view.outlier).length;
+            calibrationViewsSummary.textContent = views.length
+                ? (outliers ? translate('framesRejected', { count: outliers }) : `${views.length}`)
+                : '';
+            calibrationViewsList.replaceChildren();
+            if (!views.length) {
+                const empty = document.createElement('p');
+                empty.className = 'calibration-live-pose';
+                empty.textContent = translate('calibrationNotStarted');
+                calibrationViewsList.append(empty);
+                return;
+            }
+            views.forEach(view => {
+                const row = document.createElement('div');
+                row.className = 'calibration-view-row' + (view.outlier ? ' outlier' : view.skewExcluded ? ' skew' : '');
+                row.append(viewQualityBadge(view.quality?.level));
+                const meta = document.createElement('div');
+                meta.className = 'calibration-view-meta';
+                const title = document.createElement('strong');
+                const pose = view.pose || {};
+                title.textContent = `#${view.index} · ${pose.quadrant || '-'} · ${Number(pose.tiltDeg ?? 0).toFixed(1)}° · ${pose.distanceBin || '-'}${view.skewMs ? ` · skew ${Number(view.skewMs).toFixed(1)} ms` : ''}`;
+                const detail = document.createElement('span');
+                const parts = [];
+                if (view.cornerCount) parts.push(`${view.cornerCount} corners`);
+                if (view.rmsError != null) parts.push(`RMS ${Number(view.rmsError).toFixed(3)} px`);
+                if (view.inlierRatio != null) parts.push(`${(Number(view.inlierRatio) * 100).toFixed(1)}%`);
+                if (view.outlier) parts.push(translate('outlierBadge'));
+                else if (view.skewExcluded) parts.push(translate('skewBadge'));
+                else if (view.inlier) parts.push(translate('inlierBadge'));
+                detail.textContent = parts.join(' · ') || '—';
+                meta.append(title, detail);
+                const drop = document.createElement('button');
+                drop.type = 'button';
+                drop.className = 'action-button';
+                drop.dataset.dropView = String(view.id);
+                drop.textContent = translate('dropFrame');
+                row.append(meta, drop);
+                calibrationViewsList.append(row);
+            });
         }
 
         function updateCalibrationStatus(result) {
+            calibrationStatusData = result;
             const status = document.getElementById('calibrationStatus');
-            calibrationMethod.value = result.method || 'checkerboard';
+            const validMethods = ['checkerboard', 'charuco', 'feature'];
+            const resultMethod = validMethods.includes(result.method)
+                ? result.method
+                : (validMethods.includes(result.targetType) ? result.targetType : null);
+            if (resultMethod) calibrationMethod.value = resultMethod;
             updateCalibrationMethodUi();
             if (result.calibrated && result.method === 'feature') {
                 status.textContent = translate('featureCalibrationReady', {
@@ -1261,8 +1684,9 @@
                     height: result.imageSize[1]
                 });
             } else if (result.calibrated) {
+                const baseline = result.baselineMm ?? result.extrinsics?.baselineMm ?? 0;
                 status.textContent = translate('calibrationReady', {
-                    baseline: result.baselineMm,
+                    baseline: Number(baseline).toFixed(2),
                     width: result.imageSize[0],
                     height: result.imageSize[1]
                 });
@@ -1271,6 +1695,13 @@
             } else {
                 status.textContent = translate('calibrationNotStarted');
             }
+            updateDiversityPanel(result.diversity);
+            updateCalibrationMetrics(result);
+            renderCalibrationViews(result);
+            calibrationViewsPanel.hidden = !calibrationViewsOpen;
+            const inspectButton = document.getElementById('inspectOutliers');
+            inspectButton.setAttribute('aria-expanded', String(calibrationViewsOpen));
+            inspectButton.disabled = !result.captures;
             document.getElementById('captureCalibration').disabled = !capturing;
         }
 
@@ -1280,19 +1711,35 @@
             updateCalibrationStatus(await response.json());
         }
 
+        async function dropCalibrationView(viewId) {
+            const response = await fetch(`/api/stereo-calibration/views/${viewId}`, { method: 'DELETE' });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error || 'Could not drop calibration view.');
+            updateCalibrationStatus(result);
+            document.getElementById('calibrationError').textContent = result.calibrationError || '';
+        }
+
         async function captureCalibrationView() {
             if (!capturing) throw new Error(translate('captureNeedsCameras'));
-            const [leftBlob, rightBlob] = await Promise.all([canvasBlob(cameraFrame('left')), canvasBlob(cameraFrame('right'))]);
-            if (!leftBlob || !rightBlob) throw new Error(translate('captureNeedsCameras'));
+            const stampedBlob = async source => {
+                const started = performance.now();
+                const blob = await canvasBlob(source);
+                return { blob, timestamp: (started + performance.now()) / 2 };
+            };
+            const [leftFrame, rightFrame] = await Promise.all([
+                stampedBlob(cameraFrame('left')),
+                stampedBlob(cameraFrame('right'))
+            ]);
+            if (!leftFrame.blob || !rightFrame.blob) throw new Error(translate('captureNeedsCameras'));
+            const method = calibrationMethod.value;
             const form = new FormData();
-            form.append('left', leftBlob, 'left.jpg');
-            form.append('right', rightBlob, 'right.jpg');
-            form.append('method', calibrationMethod.value);
-            if (calibrationMethod.value === 'checkerboard') {
-                form.append('columns', document.getElementById('boardColumns').value);
-                form.append('rows', document.getElementById('boardRows').value);
-                form.append('squareSizeMm', document.getElementById('squareSizeMm').value);
-                form.append('rois', JSON.stringify(calibrationRois));
+            form.append('left', leftFrame.blob, 'left.jpg');
+            form.append('right', rightFrame.blob, 'right.jpg');
+            form.append('method', method);
+            if (method === 'checkerboard' || method === 'charuco') {
+                appendBoardParams(form, method);
+                form.append('leftTimestamp', String(leftFrame.timestamp));
+                form.append('rightTimestamp', String(rightFrame.timestamp));
             }
             const response = await fetch('/api/stereo-calibration', { method: 'POST', body: form });
             const result = await response.json();
@@ -1423,8 +1870,10 @@
 
         async function toggleTargetFullscreen() {
             try {
-                if (document.fullscreenElement === checkerboardTarget) await document.exitFullscreen();
-                else await checkerboardTarget.requestFullscreen();
+                const targetImage = activeTargetImage();
+                if (!targetImage || targetImage.hidden) return;
+                if (document.fullscreenElement === targetImage) await document.exitFullscreen();
+                else await targetImage.requestFullscreen();
             } catch (error) {
                 document.getElementById('calibrationError').textContent = error.message;
             }
@@ -2153,6 +2602,7 @@
         });
         document.getElementById('openCameraCalibration').addEventListener('click', () => {
             document.getElementById('calibrationError').textContent = '';
+            updateCalibrationMethodUi();
             updateCalibrationTarget();
             cameraCalibration.showModal();
             startCalibrationPreviews();
@@ -2172,12 +2622,19 @@
             calibrationRois.left = null;
             calibrationRois.right = null;
         });
-        calibrationMethod.addEventListener('change', updateCalibrationMethodUi);
+        calibrationMethod.addEventListener('change', () => {
+            calibrationDetection = { left: null, right: null, ready: false, timestamp: 0 };
+            calibrationDetectionLastPoll = 0;
+            updateCalibrationMethodUi();
+            updateCalibrationTarget();
+        });
         ['closeCalibration', 'doneCalibration'].forEach(id => {
             document.getElementById(id).addEventListener('click', () => cameraCalibration.close());
         });
-        ['boardColumns', 'boardRows', 'squareSizeMm'].forEach(id => {
+        ['boardColumns', 'boardRows', 'squareSizeMm', 'charucoSquaresAcross', 'charucoSquaresDown',
+            'charucoSquareSizeMm', 'charucoMarkerRatio', 'charucoDictionary'].forEach(id => {
             document.getElementById(id).addEventListener('input', updateCalibrationTarget);
+            document.getElementById(id).addEventListener('change', updateCalibrationTarget);
         });
         mobileTargetUrl.addEventListener('change', updateCalibrationTarget);
         document.getElementById('captureCalibration').addEventListener('click', async event => {
@@ -2190,6 +2647,27 @@
                 document.getElementById('calibrationError').textContent = error.message;
             } finally {
                 button.disabled = !capturing;
+            }
+        });
+        document.getElementById('inspectOutliers').addEventListener('click', () => {
+            calibrationViewsOpen = !calibrationViewsOpen;
+            calibrationViewsPanel.hidden = !calibrationViewsOpen;
+            document.getElementById('inspectOutliers').setAttribute('aria-expanded', String(calibrationViewsOpen));
+        });
+        calibrationViewsList.addEventListener('click', async event => {
+            const button = event.target.closest('button[data-drop-view]');
+            if (!button) return;
+            const viewId = Number(button.dataset.dropView);
+            const match = (calibrationStatusData?.views || []).find(view => Number(view.id) === viewId);
+            const index = match ? match.index : viewId;
+            if (!window.confirm(translate('dropFrameConfirm', { index }))) return;
+            button.disabled = true;
+            document.getElementById('calibrationError').textContent = '';
+            try {
+                await dropCalibrationView(viewId);
+            } catch (error) {
+                document.getElementById('calibrationError').textContent = error.message;
+                button.disabled = false;
             }
         });
         document.getElementById('resetCalibration').addEventListener('click', async () => {
@@ -2216,12 +2694,14 @@
             window.open(calibrationTargetUrl().href, '_blank', 'noopener');
         });
         document.getElementById('fullscreenTarget').addEventListener('click', toggleTargetFullscreen);
-        checkerboardTarget.addEventListener('click', toggleTargetFullscreen);
-        checkerboardTarget.addEventListener('keydown', event => {
-            if (event.key === 'Enter' || event.key === ' ') {
-                event.preventDefault();
-                toggleTargetFullscreen();
-            }
+        [checkerboardTarget, charucoBoardTarget].forEach(targetImage => {
+            targetImage.addEventListener('click', toggleTargetFullscreen);
+            targetImage.addEventListener('keydown', event => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault();
+                    toggleTargetFullscreen();
+                }
+            });
         });
         document.getElementById('closeSettings').addEventListener('click', closeSettingsDialog);
         document.getElementById('openPoseSettings').addEventListener('click', async () => {

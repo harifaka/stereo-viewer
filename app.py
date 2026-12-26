@@ -7,10 +7,12 @@ import time
 from io import BytesIO
 from pathlib import Path
 from threading import Condition, Event, Lock, Thread
+from urllib.parse import urlencode
 
 from flask import Flask, render_template, Response, request, jsonify, send_file, redirect, url_for, stream_with_context
 import cv2
 import numpy as np
+import calibration_pipeline as calibration
 import multiview
 import stereo_extras
 import temporal
@@ -38,7 +40,17 @@ stereo_params = {
 }
 params_lock = Lock()
 calibration_lock = Lock()
-calibration_state = {'captures': [], 'board': None, 'active': None, 'method': None}
+calibration_state = {
+    'captures': [],
+    'board': None,
+    'active': None,
+    'method': None,
+    'last_error': None,
+    'max_skew_ms': 50.0,
+    'charuco_params': dict(calibration.DEFAULT_CHARUCO_PARAMS),
+    'next_view_id': 1,
+    'generation': 0,
+}
 pose_settings_lock = Lock()
 pose_model_lock = Lock()
 pose_model = None
@@ -1061,33 +1073,129 @@ def estimate_pose_data(frame_left, frame_right, disparity_map, active_calibratio
     return result
 
 
+def calibration_views_summary(captures, active):
+    rms_by_id = {}
+    inlier_ratio_by_id = {}
+    if active:
+        for position, view_id in enumerate(active.get('inlier_view_indices') or []):
+            view_id = int(view_id)
+            rms_values = active.get('per_view_rms') or []
+            ratio_values = active.get('per_view_inlier_ratio') or []
+            if position < len(rms_values):
+                rms_by_id[view_id] = round(float(rms_values[position]), 4)
+            if position < len(ratio_values):
+                inlier_ratio_by_id[view_id] = round(float(ratio_values[position]), 4)
+    outlier_ids = {int(value) for value in (active.get('outlier_view_indices') or [])} if active else set()
+    skew_ids = {int(value) for value in (active.get('skew_excluded_view_indices') or [])} if active else set()
+    inlier_ids = {int(value) for value in (active.get('inlier_view_indices') or [])} if active else set()
+    summaries = []
+    for position, capture in enumerate(captures):
+        view_id = int(capture['id'])
+        pose = capture.get('pose') or {}
+        quality = capture.get('quality') or {}
+        summary = {
+            'id': view_id,
+            'index': position + 1,
+            'method': capture.get('method'),
+            'quality': quality,
+            'qualityLeft': capture.get('quality_left'),
+            'qualityRight': capture.get('quality_right'),
+            'pose': {
+                'quadrant': pose.get('quadrant'),
+                'tiltDeg': pose.get('tiltDeg'),
+                'rotationDeg': pose.get('rotationDeg'),
+                'apparentSizePct': pose.get('apparentSizePct'),
+                'distanceBin': pose.get('distanceBin'),
+            },
+            'skewMs': round(float(capture.get('skew_ms', 0.0) or 0.0), 2),
+            'cornerCount': int(len(capture['left_image'])) if capture.get('left_image') is not None else 0,
+            'rmsError': rms_by_id.get(view_id),
+            'inlierRatio': inlier_ratio_by_id.get(view_id),
+            'outlier': view_id in outlier_ids,
+            'skewExcluded': view_id in skew_ids,
+            'inlier': (view_id in inlier_ids) if active else None,
+        }
+        summaries.append(summary)
+    return summaries
+
+
 def calibration_status():
     with calibration_lock:
         active = calibration_state['active']
+        captures = list(calibration_state['captures'])
+        method = calibration_state['method']
         result = {
-            'captures': len(calibration_state['captures']),
+            'captures': len(captures),
             'requiredCaptures': CALIBRATION_VIEWS_REQUIRED,
             'calibrated': active is not None,
-            'method': calibration_state['method'],
+            'method': method,
             'metric': bool(active and active.get('metric', True)),
+            'maxSkewMs': round(float(calibration_state.get('max_skew_ms', 50.0)), 2),
+            'charucoParams': dict(calibration_state.get('charuco_params') or calibration.DEFAULT_CHARUCO_PARAMS),
+            'diversity': calibration.diversity_summary(
+                [capture.get('pose') or {} for capture in captures],
+                CALIBRATION_VIEWS_REQUIRED,
+            ),
+            'views': calibration_views_summary(captures, active),
         }
+        if calibration_state.get('last_error'):
+            result['lastCalibrationError'] = calibration_state['last_error']
+        if method == 'charuco':
+            result['charucoParams'] = dict(calibration_state.get('charuco_params') or calibration.DEFAULT_CHARUCO_PARAMS)
+        target_type = 'charuco' if method == 'charuco' else 'checkerboard'
         if active:
             result.update({
                 'imageSize': list(active['image_size']),
             })
+            description = calibration.describe_active_calibration(active, method)
+            target_type = description.get('targetType') or target_type
+            result.update({
+                'targetType': target_type,
+                'extrinsics': description.get('extrinsics', {}),
+                'R': description.get('R'),
+                't': description.get('t'),
+                'baselineVector': description.get('baselineVector'),
+                'eulerDeg': description.get('eulerDeg'),
+                'rmsError': description.get('rmsError'),
+                'inlierRatio': description.get('inlierRatio'),
+                'perViewRms': description.get('perViewRms', []),
+                'perViewInlierRatio': description.get('perViewInlierRatio', []),
+                'outlierViewIndices': description.get('outlierViewIndices', []),
+                'inlierViewIndices': description.get('inlierViewIndices', []),
+                'skewExcludedViewIndices': description.get('skewExcludedViewIndices', []),
+                'stages': {
+                    'intrinsicsLeftRms': description.get('rmsLeft'),
+                    'intrinsicsRightRms': description.get('rmsRight'),
+                    'relativePoseKind': description.get('initialization'),
+                    'iterations': description.get('iterations'),
+                    'robustLoss': description.get('robustLoss'),
+                },
+            })
             if active.get('metric', True):
+                board_params = active.get('board_params') or {}
                 result.update({
-                    'baselineMm': round(active['baseline_mm'], 2),
+                    'baselineMm': description.get('baselineMm'),
                     'focalLengthPx': round(active['focal_length_px'], 2),
-                    'squareSizeMm': active['square_size_mm'],
-                    'columns': active['columns'],
-                    'rows': active['rows'],
+                    'squareSizeMm': active.get('square_size_mm'),
+                    'columns': active.get('columns'),
+                    'rows': active.get('rows'),
                 })
+                if target_type == 'charuco':
+                    result.update({
+                        'squaresAcross': board_params.get('squaresAcross', active.get('columns')),
+                        'squaresDown': board_params.get('squaresDown', active.get('rows')),
+                        'markerRatio': board_params.get('markerRatio'),
+                        'dictionary': board_params.get('dictionary'),
+                    })
             else:
                 result.update({
                     'matchedFeatures': active['matched_features'],
                     'inliers': active['inliers'],
                 })
+        else:
+            result['targetType'] = target_type
+        if not active:
+            result['targetType'] = method if method in ('checkerboard', 'charuco') else 'checkerboard'
         return result
 
 
@@ -1159,68 +1267,57 @@ def build_feature_rectification(frame_left, frame_right):
     }
 
 
-def build_stereo_calibration(captures, board, image_size):
-    columns, rows, square_size_mm = board
+def calibration_object_points(columns, rows, square_size_mm):
     object_points = np.zeros((rows * columns, 3), np.float32)
     object_points[:, :2] = np.mgrid[0:columns, 0:rows].T.reshape(-1, 2) * square_size_mm
-    object_sets = [object_points.copy() for _ in captures]
-    left_sets = [capture[0] for capture in captures]
-    right_sets = [capture[1] for capture in captures]
-    criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 100, 1e-5)
-    _, camera_left, distortion_left, _, _ = cv2.calibrateCamera(
-        object_sets, left_sets, image_size, None, None
+    return object_points
+
+
+def build_stereo_calibration(captures, board, image_size, max_skew_ms=50.0):
+    """Calibrate checkerboard views through the geometry-agnostic pipeline.
+
+    Accepts both the historical tuple list ``(corners_left, corners_right)``
+    and rich capture dictionaries.
+    """
+    columns, rows, square_size_mm = board
+    board_params = {'columns': columns, 'rows': rows, 'squareSizeMm': square_size_mm}
+    object_points = calibration_object_points(columns, rows, square_size_mm)
+    views = []
+    for index, capture in enumerate(captures):
+        if isinstance(capture, dict):
+            left_object = np.asarray(capture['left_object'], np.float32).reshape(-1, 3)
+            left_image = np.asarray(capture['left_image'], np.float32).reshape(-1, 2)
+            right_object = np.asarray(capture['right_object'], np.float32).reshape(-1, 3)
+            right_image = np.asarray(capture['right_image'], np.float32).reshape(-1, 2)
+            views.append({
+                'left_object': left_object,
+                'left_image': left_image,
+                'right_object': right_object,
+                'right_image': right_image,
+                'left_ids': capture.get('left_ids'),
+                'right_ids': capture.get('right_ids'),
+                'index': int(capture.get('id', index)),
+                'skew_ms': float(capture.get('skew_ms', 0.0) or 0.0),
+            })
+            continue
+        left_corners = np.asarray(capture[0], np.float32).reshape(-1, 2)
+        right_corners = np.asarray(capture[1], np.float32).reshape(-1, 2)
+        views.append({
+            'left_object': object_points,
+            'left_image': left_corners,
+            'right_object': object_points,
+            'right_image': right_corners,
+            'index': index,
+            'skew_ms': 0.0,
+        })
+    result = calibration.calibrate_stereo_views(
+        views,
+        tuple(image_size),
+        target_type='checkerboard',
+        board_params=board_params,
+        max_skew_ms=max_skew_ms,
     )
-    _, camera_right, distortion_right, _, _ = cv2.calibrateCamera(
-        object_sets, right_sets, image_size, None, None
-    )
-    _, camera_left, distortion_left, camera_right, distortion_right, rotation, translation, _, _ = cv2.stereoCalibrate(
-        object_sets,
-        left_sets,
-        right_sets,
-        camera_left,
-        distortion_left,
-        camera_right,
-        distortion_right,
-        image_size,
-        criteria=criteria,
-        flags=cv2.CALIB_FIX_INTRINSIC,
-    )
-    rect_left, rect_right, projection_left, projection_right, reprojection, _, _ = cv2.stereoRectify(
-        camera_left,
-        distortion_left,
-        camera_right,
-        distortion_right,
-        image_size,
-        rotation,
-        translation,
-        flags=cv2.CALIB_ZERO_DISPARITY,
-        alpha=0,
-    )
-    map_left = cv2.initUndistortRectifyMap(
-        camera_left, distortion_left, rect_left, projection_left, image_size, cv2.CV_32FC1
-    )
-    map_right = cv2.initUndistortRectifyMap(
-        camera_right, distortion_right, rect_right, projection_right, image_size, cv2.CV_32FC1
-    )
-    return {
-        'image_size': image_size,
-        'map_left': map_left,
-        'map_right': map_right,
-        'camera_left': camera_left,
-        'distortion_left': distortion_left,
-        'rect_left': rect_left,
-        'projection_left': projection_left,
-        'camera_right': camera_right,
-        'distortion_right': distortion_right,
-        'rect_right': rect_right,
-        'projection_right': projection_right,
-        'q': reprojection,
-        'baseline_mm': float(np.linalg.norm(translation)),
-        'focal_length_px': float(projection_left[0, 0]),
-        'square_size_mm': square_size_mm,
-        'columns': columns,
-        'rows': rows,
-    }
+    return result['active']
 
 
 def find_calibration_corners(gray, pattern_size, roi=None):
@@ -1258,13 +1355,297 @@ def find_calibration_corners(gray, pattern_size, roi=None):
     return None
 
 
+def reset_calibration_state_locked():
+    calibration_state.update({
+        'captures': [],
+        'board': None,
+        'active': None,
+        'method': None,
+        'last_error': None,
+        'max_skew_ms': 50.0,
+        'charuco_params': dict(calibration.DEFAULT_CHARUCO_PARAMS),
+        'next_view_id': 1,
+    })
+    calibration_state['generation'] = int(calibration_state.get('generation', 0)) + 1
+
+
+def form_value(source, *names, default=None):
+    for name in names:
+        value = source.get(name)
+        if value is not None and value != '':
+            return value
+    return default
+
+
+def parse_max_skew_ms(source, default=50.0):
+    raw = form_value(source, 'maxSkewMs', 'max_skew_ms', default=None)
+    if raw is None:
+        return float(default)
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        raise ValueError('Maximum timestamp skew must be numeric.') from None
+    if not math.isfinite(value) or value < 0 or value > 5000:
+        raise ValueError('Maximum timestamp skew must be between 0 and 5000 ms.')
+    return value
+
+
+def capture_skew_ms(form):
+    raw = form.get('skewMs')
+    if raw not in (None, ''):
+        try:
+            return max(0.0, abs(float(raw)))
+        except (TypeError, ValueError):
+            return 0.0
+    left_raw = form.get('leftTimestamp')
+    right_raw = form.get('rightTimestamp')
+    if left_raw not in (None, '') and right_raw not in (None, ''):
+        try:
+            return abs(float(left_raw) - float(right_raw))
+        except (TypeError, ValueError):
+            return 0.0
+    return 0.0
+
+
+def parse_calibration_rois(raw_rois, image_size):
+    if not isinstance(raw_rois, dict):
+        raise ValueError('Board location hints must be an object.')
+    rois = {}
+    image_width, image_height = int(image_size[0]), int(image_size[1])
+    for camera in ('left', 'right'):
+        roi = raw_rois.get(camera)
+        if roi is None:
+            continue
+        if not isinstance(roi, dict):
+            raise ValueError(f'The {camera} board location hint is invalid.')
+        try:
+            x, y, roi_width, roi_height = (float(roi[key]) for key in ('x', 'y', 'width', 'height'))
+        except (KeyError, TypeError, ValueError):
+            raise ValueError(f'The {camera} board location hint is invalid.') from None
+        if (not all(math.isfinite(value) for value in (x, y, roi_width, roi_height))
+                or x < 0 or y < 0 or roi_width <= 0 or roi_height <= 0
+                or x + roi_width > 1 or y + roi_height > 1):
+            raise ValueError(f'The {camera} board location hint is outside its image.')
+        left = max(0, round(x * image_width))
+        top = max(0, round(y * image_height))
+        right = min(image_width, round((x + roi_width) * image_width))
+        bottom = min(image_height, round((y + roi_height) * image_height))
+        rois[camera] = (left, top, right - left, bottom - top)
+    return rois
+
+
+def parse_board_rois(form, image_size):
+    raw_rois = form.get('rois', '{}')
+    if isinstance(raw_rois, str):
+        try:
+            raw_rois = json.loads(raw_rois or '{}')
+        except (TypeError, ValueError):
+            raise ValueError('Board location hints must be valid JSON.') from None
+    return parse_calibration_rois(raw_rois, image_size)
+
+
+def parse_checkerboard_params(source):
+    try:
+        columns = int(form_value(source, 'columns', 'boardColumns', default='9'))
+        rows = int(form_value(source, 'rows', 'boardRows', default='6'))
+        square_size_mm = float(form_value(source, 'squareSizeMm', 'squareSize', default='25'))
+    except (TypeError, ValueError):
+        raise ValueError('Board dimensions and square size must be numeric.') from None
+    if not (4 <= columns <= 15 and 4 <= rows <= 12 and math.isfinite(square_size_mm) and 5 <= square_size_mm <= 100):
+        raise ValueError('Use 4-15 columns, 4-12 rows, and a square size from 5-100 mm.')
+    return {'columns': columns, 'rows': rows, 'squareSizeMm': square_size_mm}
+
+
+def parse_charuco_board_params(source):
+    data = {
+        'squaresAcross': form_value(
+            source, 'squaresAcross', 'charucoSquaresAcross', 'squares_across',
+            default=calibration.DEFAULT_CHARUCO_PARAMS['squaresAcross'],
+        ),
+        'squaresDown': form_value(
+            source, 'squaresDown', 'charucoSquaresDown', 'squares_down',
+            default=calibration.DEFAULT_CHARUCO_PARAMS['squaresDown'],
+        ),
+        'squareSizeMm': form_value(
+            source, 'charucoSquareSizeMm', 'squareSizeMm', 'charucoSquareSize', 'square_size_mm',
+            default=calibration.DEFAULT_CHARUCO_PARAMS['squareSizeMm'],
+        ),
+        'markerRatio': form_value(
+            source, 'markerRatio', 'charucoMarkerRatio', 'marker_to_square_ratio',
+            default=calibration.DEFAULT_CHARUCO_PARAMS['markerRatio'],
+        ),
+        'dictionary': form_value(
+            source, 'dictionary', 'arucoDictionary', 'charucoDictionary',
+            default=calibration.DEFAULT_CHARUCO_PARAMS['dictionary'],
+        ),
+    }
+    return calibration.validate_charuco_params(data)
+
+
+def detect_calibration_board(frame, frame_gray, method, board_params, roi=None):
+    if method == 'charuco':
+        regions = []
+        if roi:
+            x, y, roi_width, roi_height = roi
+            regions.append((frame[y:y + roi_height, x:x + roi_width], x, y))
+        regions.append((frame, 0, 0))
+        for region, offset_x, offset_y in regions:
+            if region.size == 0:
+                continue
+            detection = calibration.detect_charuco(region, board_params)
+            if detection is None:
+                continue
+            if offset_x or offset_y:
+                detection['corners'] = (
+                    np.asarray(detection['corners'], np.float32)
+                    + np.array([[[offset_x, offset_y]]], np.float32)
+                )
+                detection['image_points'] = (
+                    np.asarray(detection['image_points'], np.float32)
+                    + np.array([[offset_x, offset_y]], np.float32)
+                )
+            return detection
+        return None
+    pattern_size = (int(board_params['columns']), int(board_params['rows']))
+    corners = find_calibration_corners(frame_gray, pattern_size, roi)
+    if corners is None:
+        return None
+    refine = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 30, 0.001)
+    corners = cv2.cornerSubPix(frame_gray, corners, (11, 11), (-1, -1), refine)
+    image_points = np.asarray(corners, np.float32).reshape(-1, 2)
+    object_points = calibration_object_points(
+        pattern_size[0], pattern_size[1], float(board_params['squareSizeMm'])
+    )
+    quality = calibration.corner_quality(frame_gray, image_points)
+    return {
+        'corners': corners,
+        'image_points': image_points,
+        'object_points': object_points,
+        'ids': None,
+        'quality': quality,
+        'corner_count': int(len(image_points)),
+    }
+
+
+def detection_payload(detection, image_size):
+    width, height = max(1, int(image_size[0])), max(1, int(image_size[1]))
+    if detection is None:
+        return {
+            'found': False,
+            'corners': [],
+            'ids': [],
+            'quality': {
+                'level': 'red', 'accepted': False, 'sharpness': 0.0,
+                'glare': 0.0, 'message': 'Board not found.',
+            },
+            'pose': None,
+            'cornerCount': 0,
+        }
+    points = np.asarray(detection['image_points'], np.float32).reshape(-1, 2)
+    normalized = [
+        [round(float(x) / width, 5), round(float(y) / height, 5)]
+        for x, y in points
+    ]
+    ids = detection.get('ids')
+    pose = calibration.pose_metrics(detection['object_points'], points, (width, height))
+    return {
+        'found': True,
+        'corners': normalized,
+        'ids': [int(value) for value in np.asarray(ids).reshape(-1)] if ids is not None else [],
+        'quality': detection['quality'],
+        'pose': pose,
+        'cornerCount': int(len(points)),
+    }
+
+
+QUALITY_RANK = {'green': 0, 'amber': 1, 'red': 2}
+
+
+def worst_quality(left, right):
+    candidates = [quality for quality in (left, right) if isinstance(quality, dict)]
+    if not candidates:
+        return {'level': 'red', 'accepted': False, 'sharpness': 0.0, 'glare': 0.0,
+                'message': 'No board detection.'}
+    return dict(max(candidates, key=lambda quality: QUALITY_RANK.get(quality.get('level'), 2)))
+
+
+def calibrate_capture_views(captures, method, board_params, max_skew_ms):
+    views = []
+    for capture in captures:
+        views.append({
+            'left_object': np.asarray(capture['left_object'], np.float32).reshape(-1, 3),
+            'left_image': np.asarray(capture['left_image'], np.float32).reshape(-1, 2),
+            'right_object': np.asarray(capture['right_object'], np.float32).reshape(-1, 3),
+            'right_image': np.asarray(capture['right_image'], np.float32).reshape(-1, 2),
+            'left_ids': capture.get('left_ids'),
+            'right_ids': capture.get('right_ids'),
+            'index': int(capture['id']),
+            'skew_ms': float(capture.get('skew_ms', 0.0) or 0.0),
+        })
+    image_size = tuple(captures[0]['image_size'])
+    result = calibration.calibrate_stereo_views(
+        views,
+        image_size,
+        target_type=method,
+        board_params=board_params,
+        max_skew_ms=max_skew_ms,
+        seed=42,
+    )
+    return result['active']
+
+
+def try_calibrate_captures(captures, method, board_params, max_skew_ms, image_size, generation=None):
+    error = None
+    active = None
+    try:
+        active = calibrate_capture_views(captures, method, board_params, max_skew_ms)
+    except (cv2.error, ValueError) as error_object:
+        lines = str(error_object).splitlines()
+        error = lines[0] if lines else 'Stereo calibration failed.'
+        app.logger.warning('stereo calibration failed: %s', error)
+    with calibration_lock:
+        if generation is not None and int(calibration_state.get('generation', 0)) != int(generation):
+            return active, error, False
+        if error:
+            calibration_state['last_error'] = error
+        elif active is not None:
+            calibration_state['active'] = active
+            calibration_state['last_error'] = None
+    return active, error, True
+
+
+def store_calibration_capture_locked(capture, method, board_params, max_skew_ms, image_size=None):
+    if method == 'charuco':
+        calibration_state['charuco_params'] = dict(board_params)
+    calibration_state['method'] = method
+    calibration_state['board'] = board_params
+    calibration_state['max_skew_ms'] = max_skew_ms
+    calibration_state['last_error'] = None
+    capture['id'] = int(calibration_state.get('next_view_id', 1))
+    calibration_state['next_view_id'] = capture['id'] + 1
+    calibration_state['captures'].append(capture)
+    calibration_state['generation'] = int(calibration_state.get('generation', 0)) + 1
+    return capture['id'], list(calibration_state['captures']), calibration_state['generation']
+
+
+def reset_board_if_changed_locked(method, board_params, image_size):
+    captures = calibration_state['captures']
+    if (calibration_state['method'] != method
+            or calibration_state['board'] != board_params
+            or (captures and tuple(captures[0]['image_size']) != tuple(image_size))):
+        calibration_state['captures'] = []
+        calibration_state['active'] = None
+        calibration_state['last_error'] = None
+        calibration_state['generation'] = int(calibration_state.get('generation', 0)) + 1
+
+
 @app.route('/api/stereo-calibration', methods=['GET', 'POST', 'DELETE'])
 def stereo_calibration():
     if request.method == 'GET':
         return jsonify(calibration_status())
     if request.method == 'DELETE':
         with calibration_lock:
-            calibration_state.update({'captures': [], 'board': None, 'active': None, 'method': None})
+            reset_calibration_state_locked()
         return jsonify(calibration_status())
 
     frame_left = decode_frame(request.files.get('left'))
@@ -1274,8 +1655,8 @@ def stereo_calibration():
     if frame_left.shape[:2] != frame_right.shape[:2]:
         return jsonify({'error': 'Both camera frames must have the same resolution.'}), 400
     method = request.form.get('method', 'checkerboard')
-    if method not in ('checkerboard', 'feature'):
-        return jsonify({'error': 'Calibration method must be checkerboard or feature.'}), 400
+    if method not in ('checkerboard', 'charuco', 'feature'):
+        return jsonify({'error': 'Calibration method must be checkerboard, charuco, or feature.'}), 400
     if method == 'feature':
         try:
             active = build_feature_rectification(frame_left, frame_right)
@@ -1283,95 +1664,297 @@ def stereo_calibration():
             return jsonify({'error': str(error) or 'Feature-based calibration failed.'}), 422
         with calibration_lock:
             calibration_state.update({
-                'captures': [], 'board': None, 'active': active, 'method': 'feature'
+                'captures': [], 'board': None, 'active': active, 'method': 'feature',
+                'last_error': None,
             })
+            calibration_state['generation'] = int(calibration_state.get('generation', 0)) + 1
         return jsonify(calibration_status())
 
-    try:
-        columns = int(request.form.get('columns', '9'))
-        rows = int(request.form.get('rows', '6'))
-        square_size_mm = float(request.form.get('squareSizeMm', '25'))
-    except (TypeError, ValueError):
-        return jsonify({'error': 'Board dimensions and square size must be numeric.'}), 400
-    if not (4 <= columns <= 15 and 4 <= rows <= 12 and math.isfinite(square_size_mm) and 5 <= square_size_mm <= 100):
-        return jsonify({'error': 'Use 4-15 columns, 4-12 rows, and a square size from 5-100 mm.'}), 400
-    if frame_left.shape[:2] != frame_right.shape[:2]:
-        return jsonify({'error': 'Both camera frames must have the same resolution.'}), 400
-
-    try:
-        raw_rois = json.loads(request.form.get('rois', '{}'))
-    except (TypeError, ValueError):
-        return jsonify({'error': 'Board location hints must be valid JSON.'}), 400
-    if not isinstance(raw_rois, dict):
-        return jsonify({'error': 'Board location hints must be an object.'}), 400
-    rois = {}
-    for camera in ('left', 'right'):
-        roi = raw_rois.get(camera)
-        if roi is None:
-            continue
-        if not isinstance(roi, dict):
-            return jsonify({'error': f'The {camera} board location hint is invalid.'}), 400
-        try:
-            x, y, roi_width, roi_height = (float(roi[key]) for key in ('x', 'y', 'width', 'height'))
-        except (KeyError, TypeError, ValueError):
-            return jsonify({'error': f'The {camera} board location hint is invalid.'}), 400
-        if (not all(math.isfinite(value) for value in (x, y, roi_width, roi_height))
-                or x < 0 or y < 0 or roi_width <= 0 or roi_height <= 0
-                or x + roi_width > 1 or y + roi_height > 1):
-            return jsonify({'error': f'The {camera} board location hint is outside its image.'}), 400
-        image_height, image_width = frame_left.shape[:2]
-        left = max(0, round(x * image_width))
-        top = max(0, round(y * image_height))
-        right = min(image_width, round((x + roi_width) * image_width))
-        bottom = min(image_height, round((y + roi_height) * image_height))
-        rois[camera] = (left, top, right - left, bottom - top)
-
-    board = (columns, rows, square_size_mm)
+    image_size = (frame_left.shape[1], frame_left.shape[0])
     gray_left = cv2.cvtColor(frame_left, cv2.COLOR_BGR2GRAY)
     gray_right = cv2.cvtColor(frame_right, cv2.COLOR_BGR2GRAY)
-    pattern_size = (columns, rows)
-    corners_left = find_calibration_corners(gray_left, pattern_size, rois.get('left'))
-    corners_right = find_calibration_corners(gray_right, pattern_size, rois.get('right'))
-    missing = [camera for camera, corners in (('left', corners_left), ('right', corners_right)) if corners is None]
-    if missing:
-        labels = ' and '.join(f'{camera} camera' for camera in missing)
-        return jsonify({
-            'error': f'Chessboard not found in the {labels} view. Drag a box around the full board in that preview, then retry.',
-            'missingViews': missing,
-        }), 422
-    refine = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 30, 0.001)
-    corners_left = cv2.cornerSubPix(gray_left, corners_left, (11, 11), (-1, -1), refine)
-    corners_right = cv2.cornerSubPix(gray_right, corners_right, (11, 11), (-1, -1), refine)
-    image_size = (frame_left.shape[1], frame_left.shape[0])
-    with calibration_lock:
-        if (calibration_state['method'] != 'checkerboard'
-                or calibration_state['board'] != board
-                or calibration_state['captures'] and calibration_state['captures'][0][2] != image_size):
-            calibration_state.update({'captures': [], 'board': board, 'active': None})
-        calibration_state['board'] = board
-        calibration_state['method'] = 'checkerboard'
-        calibration_state['captures'].append((corners_left, corners_right, image_size))
-        captures = calibration_state['captures'][:]
+    try:
+        if method == 'checkerboard':
+            board_params = parse_checkerboard_params(request.form)
+        else:
+            board_params = parse_charuco_board_params(request.form)
+        rois = parse_board_rois(request.form, image_size)
+        with calibration_lock:
+            default_skew = calibration_state.get('max_skew_ms', 50.0)
+        max_skew_ms = parse_max_skew_ms(request.form, default_skew)
+    except ValueError as error:
+        return jsonify({'error': str(error)}), 400
+    skew_ms = capture_skew_ms(request.form)
+    detection_left = detect_calibration_board(
+        frame_left, gray_left, method, board_params, rois.get('left')
+    )
+    detection_right = detect_calibration_board(
+        frame_right, gray_right, method, board_params, rois.get('right')
+    )
+
+    if method == 'checkerboard':
+        missing = [
+            camera for camera, detection in (('left', detection_left), ('right', detection_right))
+            if detection is None
+        ]
+        if missing:
+            labels = ' and '.join(f'{camera} camera' for camera in missing)
+            return jsonify({
+                'error': f'Chessboard not found in the {labels} view. Drag a box around the full board in that preview, then retry.',
+                'missingViews': missing,
+            }), 422
+        object_points = calibration_object_points(
+            board_params['columns'], board_params['rows'], board_params['squareSizeMm']
+        )
+        left_image = np.asarray(detection_left['image_points'], np.float32).reshape(-1, 2)
+        right_image = np.asarray(detection_right['image_points'], np.float32).reshape(-1, 2)
+        quality_left = detection_left['quality']
+        quality_right = detection_right['quality']
+        combined_quality = worst_quality(quality_left, quality_right)
+        pose = calibration.pose_metrics(object_points, left_image, image_size)
+        capture = {
+            'method': 'checkerboard',
+            'left_object': object_points,
+            'right_object': object_points.copy(),
+            'left_image': left_image,
+            'right_image': right_image,
+            'left_ids': None,
+            'right_ids': None,
+            'image_size': image_size,
+            'skew_ms': skew_ms,
+            'quality': combined_quality,
+            'quality_left': quality_left,
+            'quality_right': quality_right,
+            'pose': pose,
+        }
+        board = (board_params['columns'], board_params['rows'], board_params['squareSizeMm'])
+        with calibration_lock:
+            reset_board_if_changed_locked('checkerboard', board, image_size)
+            view_id, captures, generation = store_calibration_capture_locked(
+                capture, 'checkerboard', board, max_skew_ms, image_size
+            )
+    else:
+        missing = [
+            camera for camera, detection in (('left', detection_left), ('right', detection_right))
+            if detection is None
+        ]
+        if missing:
+            labels = ' and '.join(f'{camera} camera' for camera in missing)
+            return jsonify({
+                'error': f'ChArUco board not found with at least {calibration.CHARUCO_MIN_CORNERS} corners in the {labels} view. Keep visible corners in frame, then retry.',
+                'missingViews': missing,
+            }), 422
+        left_ids = np.asarray(detection_left['ids'], np.int32).reshape(-1)
+        right_ids = np.asarray(detection_right['ids'], np.int32).reshape(-1)
+        right_lookup = {int(marker_id): index for index, marker_id in enumerate(right_ids)}
+        pairs = [
+            (index, right_lookup[int(marker_id)])
+            for index, marker_id in enumerate(left_ids)
+            if int(marker_id) in right_lookup
+        ]
+        if len(pairs) < calibration.CHARUCO_MIN_CORNERS:
+            return jsonify({
+                'error': f'Only {len(pairs)} shared ChArUco corners detected between the cameras; at least {calibration.CHARUCO_MIN_CORNERS} are required.',
+                'commonCorners': len(pairs),
+            }), 422
+        left_indices = [pair[0] for pair in pairs]
+        right_indices = [pair[1] for pair in pairs]
+        left_image = np.asarray(detection_left['image_points'], np.float32)[left_indices]
+        right_image = np.asarray(detection_right['image_points'], np.float32)[right_indices]
+        object_points = np.asarray(detection_left['object_points'], np.float32)[left_indices]
+        common_ids = left_ids[left_indices]
+        quality_left = detection_left['quality']
+        quality_right = detection_right['quality']
+        rejected = []
+        if not quality_left.get('accepted'):
+            rejected.append('left')
+        if not quality_right.get('accepted'):
+            rejected.append('right')
+        if rejected:
+            labels = ' and '.join(f'{camera} camera' for camera in rejected)
+            reasons = []
+            for quality in (quality_left, quality_right):
+                if not quality.get('accepted'):
+                    message = str(quality.get('message') or 'frame quality is too low').replace('Rejected: ', '').rstrip('.')
+                    if message not in reasons:
+                        reasons.append(message)
+            return jsonify({
+                'error': f'ChArUco frame rejected in the {labels} view: {"; ".join(reasons)}.',
+                'missingViews': rejected,
+                'quality': {'left': quality_left, 'right': quality_right, 'combined': worst_quality(quality_left, quality_right)},
+                'commonCorners': len(pairs),
+            }), 422
+        combined_quality = worst_quality(quality_left, quality_right)
+        pose = calibration.pose_metrics(object_points, left_image, image_size)
+        capture = {
+            'method': 'charuco',
+            'left_object': object_points,
+            'right_object': object_points.copy(),
+            'left_image': left_image,
+            'right_image': right_image,
+            'left_ids': common_ids,
+            'right_ids': common_ids.copy(),
+            'image_size': image_size,
+            'skew_ms': skew_ms,
+            'quality': combined_quality,
+            'quality_left': quality_left,
+            'quality_right': quality_right,
+            'pose': pose,
+            'common_corners': len(pairs),
+        }
+        with calibration_lock:
+            reset_board_if_changed_locked('charuco', board_params, image_size)
+            view_id, captures, generation = store_calibration_capture_locked(
+                capture, 'charuco', board_params, max_skew_ms, image_size
+            )
 
     calibrated = False
     calibration_error = None
     if len(captures) >= CALIBRATION_VIEWS_REQUIRED:
-        try:
-            active = build_stereo_calibration(
-                [(left, right) for left, right, _ in captures], board, image_size
-            )
-            with calibration_lock:
-                calibration_state['active'] = active
-            calibrated = True
-        except cv2.error as error:
-            calibration_error = str(error).splitlines()[0]
-            app.logger.warning('stereo calibration failed: %s', calibration_error)
+        active, calibration_error, applied = try_calibrate_captures(
+            captures, method, board_params, max_skew_ms, image_size, generation
+        )
+        calibrated = bool(active is not None and applied)
 
     status = calibration_status()
     status['accepted'] = True
+    status['viewId'] = view_id
+    status['quality'] = capture['quality']
+    if method == 'charuco':
+        status['commonCorners'] = capture.get('common_corners')
     status['calibrated'] = calibrated or status['calibrated']
     if calibration_error:
         status['calibrationError'] = calibration_error
+    return jsonify(status)
+
+
+@app.route('/api/stereo-calibration/detect', methods=['POST'])
+def stereo_calibration_detect():
+    frame_left = decode_frame(request.files.get('left'))
+    frame_right = decode_frame(request.files.get('right'))
+    if frame_left is None or frame_right is None:
+        return jsonify({'error': 'Upload a valid image from each camera.'}), 400
+    if frame_left.shape[:2] != frame_right.shape[:2]:
+        return jsonify({'error': 'Both camera frames must have the same resolution.'}), 400
+    image_size = (frame_left.shape[1], frame_left.shape[0])
+    method = request.form.get('method', 'checkerboard')
+    if method == 'feature':
+        empty = detection_payload(None, image_size)
+        return jsonify({
+            'method': 'feature', 'imageSize': list(image_size),
+            'left': empty, 'right': empty, 'ready': False, 'commonCorners': 0,
+        })
+    if method not in ('checkerboard', 'charuco'):
+        return jsonify({'error': 'Calibration method must be checkerboard, charuco, or feature.'}), 400
+    try:
+        if method == 'checkerboard':
+            board_params = parse_checkerboard_params(request.form)
+        else:
+            board_params = parse_charuco_board_params(request.form)
+        rois = parse_board_rois(request.form, image_size)
+    except ValueError as error:
+        return jsonify({'error': str(error)}), 400
+    gray_left = cv2.cvtColor(frame_left, cv2.COLOR_BGR2GRAY)
+    gray_right = cv2.cvtColor(frame_right, cv2.COLOR_BGR2GRAY)
+    detection_left = detect_calibration_board(frame_left, gray_left, method, board_params, rois.get('left'))
+    detection_right = detect_calibration_board(frame_right, gray_right, method, board_params, rois.get('right'))
+    left_payload = detection_payload(detection_left, image_size)
+    right_payload = detection_payload(detection_right, image_size)
+    if method == 'charuco' and detection_left is not None and detection_right is not None:
+        common = len(set(int(x) for x in detection_left['ids']) & set(int(x) for x in detection_right['ids']))
+    else:
+        common = min(left_payload['cornerCount'], right_payload['cornerCount'])
+    minimum_common = calibration.CHARUCO_MIN_CORNERS if method == 'charuco' else 1
+    if method == 'charuco':
+        ready = (
+            left_payload['found'] and right_payload['found']
+            and left_payload['quality'].get('accepted', False)
+            and right_payload['quality'].get('accepted', False)
+            and common >= minimum_common
+        )
+    else:
+        ready = left_payload['found'] and right_payload['found']
+    return jsonify({
+        'method': method,
+        'imageSize': list(image_size),
+        'board': board_params,
+        'left': left_payload,
+        'right': right_payload,
+        'commonCorners': common,
+        'minimumCommonCorners': minimum_common,
+        'ready': bool(ready),
+    })
+
+
+def delete_calibration_view_impl(view_id):
+    with calibration_lock:
+        captures = list(calibration_state['captures'])
+        index = next((i for i, capture in enumerate(captures) if int(capture['id']) == int(view_id)), None)
+        if index is None:
+            return jsonify({'error': 'Calibration view not found.'}), 404
+        captures.pop(index)
+        had_active = calibration_state['active'] is not None
+        method = calibration_state['method']
+        board_params = calibration_state['board']
+        max_skew_ms = calibration_state.get('max_skew_ms', 50.0)
+        image_size = captures[0]['image_size'] if captures else None
+        calibration_state['captures'] = captures
+        calibration_state['active'] = None
+        calibration_state['last_error'] = None
+        calibration_state['generation'] = int(calibration_state.get('generation', 0)) + 1
+        generation = calibration_state['generation']
+    error = None
+    recalculated = False
+    if (method in ('checkerboard', 'charuco') and captures
+            and len(captures) >= 4
+            and (had_active or len(captures) >= CALIBRATION_VIEWS_REQUIRED)):
+        active, error, applied = try_calibrate_captures(
+            captures, method, board_params, max_skew_ms, image_size, generation
+        )
+        recalculated = bool(active is not None and applied)
+    status = calibration_status()
+    status['dropped'] = int(view_id)
+    status['recalculated'] = recalculated
+    if error:
+        status['calibrationError'] = error
+    return jsonify(status)
+
+
+@app.route('/api/stereo-calibration/views/<int:view_id>', methods=['DELETE'])
+def delete_calibration_view(view_id):
+    return delete_calibration_view_impl(view_id)
+
+
+@app.route('/api/stereo-calibration/drop', methods=['POST'])
+def drop_calibration_view():
+    data = request.get_json(silent=True) or {}
+    view_id = data.get('viewId', data.get('id'))
+    try:
+        view_id = int(view_id)
+    except (TypeError, ValueError):
+        return jsonify({'error': 'A numeric viewId is required.'}), 400
+    return delete_calibration_view_impl(view_id)
+
+
+@app.route('/api/stereo-calibration/calibrate', methods=['POST'])
+def run_stereo_calibration():
+    with calibration_lock:
+        captures = list(calibration_state['captures'])
+        method = calibration_state['method']
+        board_params = calibration_state['board']
+        max_skew_ms = calibration_state.get('max_skew_ms', 50.0)
+        generation = int(calibration_state.get('generation', 0))
+        image_size = captures[0]['image_size'] if captures else None
+    if method not in ('checkerboard', 'charuco') or len(captures) < 4:
+        return jsonify({'error': 'Capture at least four board views before running calibration.'}), 400
+    active, error, applied = try_calibrate_captures(
+        captures, method, board_params, max_skew_ms, image_size, generation
+    )
+    status = calibration_status()
+    status['accepted'] = True
+    if error:
+        status['calibrationError'] = error
+        return jsonify(status), 422
     return jsonify(status)
 
 
@@ -1415,8 +1998,45 @@ def calibration_target_parameters():
     return columns, rows, square_size_mm
 
 
+def calibration_target_meta():
+    target_type = str(request.args.get('target', 'checkerboard')).strip().lower()
+    if target_type in ('charuco', 'charuco-board', 'charuco_board'):
+        params = calibration.validate_charuco_params(dict(request.args))
+        dimensions = calibration.board_dimensions_mm('charuco', params, quiet_zone_squares=1.0)
+        query = {
+            'target': 'charuco',
+            'squaresAcross': params['squaresAcross'],
+            'squaresDown': params['squaresDown'],
+            'squareSizeMm': params['squareSizeMm'],
+            'markerRatio': params['markerRatio'],
+            'dictionary': params['dictionary'],
+        }
+        dimensions['targetType'] = 'charuco'
+        dimensions['params'] = params
+        dimensions['svgUrl'] = '/calibration-target.svg?' + urlencode(query)
+        dimensions['query'] = query
+        return dimensions
+    columns, rows, square_size_mm = calibration_target_parameters()
+    params = {'columns': columns, 'rows': rows, 'squareSizeMm': square_size_mm}
+    dimensions = calibration.board_dimensions_mm('checkerboard', params)
+    query = {'target': 'checkerboard', **params}
+    dimensions['targetType'] = 'checkerboard'
+    dimensions['params'] = params
+    dimensions['svgUrl'] = '/calibration-target.svg?' + urlencode(query)
+    dimensions['query'] = query
+    return dimensions
+
+
 @app.route('/calibration-target.svg')
 def calibration_target():
+    target_type = str(request.args.get('target', 'checkerboard')).strip().lower()
+    if target_type in ('charuco', 'charuco-board', 'charuco_board'):
+        try:
+            params = calibration.validate_charuco_params(dict(request.args))
+            svg = calibration.render_charuco_board_svg(params)
+        except ValueError as error:
+            return jsonify({'error': str(error)}), 400
+        return Response(svg, mimetype='image/svg+xml', headers={'Cache-Control': 'no-store'})
     try:
         columns, rows, square_size_mm = calibration_target_parameters()
     except ValueError as error:
@@ -1435,8 +2055,23 @@ def calibration_target():
     return Response(svg, mimetype='image/svg+xml', headers={'Cache-Control': 'no-store'})
 
 
+@app.route('/api/calibration-target/meta')
+def calibration_target_meta_endpoint():
+    try:
+        return jsonify(calibration_target_meta())
+    except ValueError as error:
+        return jsonify({'error': str(error)}), 400
+
+
+@app.route('/calibration-target-view')
+def calibration_target_view():
+    return render_template('calibration_target_view.html')
+
+
 @app.route('/calibration-target.pdf')
 def calibration_target_pdf():
+    if str(request.args.get('target', 'checkerboard')).strip().lower() != 'checkerboard':
+        return jsonify({'error': 'PDF download is available for the checkerboard target; use the phone/display view for ChArUco.'}), 400
     try:
         columns, rows, square_size_mm = calibration_target_parameters()
     except ValueError as error:

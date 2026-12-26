@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <title>Calibration target — phone / display mode</title>
+    <style>
+        :root { color-scheme: dark; --bg: #0b0f0c; --panel: #121813; --line: #2a352b; --text: #eef4e6; --muted: #9eaa96; --accent: #c7f36b; --ruler: #0a84ff; }
+        * { box-sizing: border-box; }
+        html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--text); font-family: Bahnschrift, "Segoe UI", system-ui, -apple-system, sans-serif; }
+        body { display: flex; flex-direction: column; min-height: 100vh; }
+        .toolbar { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid var(--line); background: rgba(11, 15, 12, .94); backdrop-filter: blur(12px); }
+        .toolbar h1 { margin: 0; font-size: 15px; letter-spacing: .04em; text-transform: uppercase; }
+        .toolbar-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+        button, a.button { min-height: 36px; padding: 0 14px; border: 1px solid var(--line); border-radius: 10px; color: var(--text); background: var(--panel); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; }
+        button.primary { border-color: #c7f36b55; color: #10150d; background: var(--accent); }
+        .scale-panel { padding: 14px 16px; border-bottom: 1px solid var(--line); background: var(--panel); }
+        .scale-panel[hidden] { display: none; }
+        .scale-copy { margin: 0 0 10px; color: var(--muted); font-size: 13px; line-height: 1.5; max-width: 920px; }
+        .scale-copy strong { color: var(--text); }
+        .scale-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
+        .scale-controls input[type="range"] { width: min(360px, 55vw); accent-color: var(--accent); }
+        .scale-value { min-width: 150px; font-variant-numeric: tabular-nums; color: var(--text); font-size: 13px; }
+        .ruler-wrap { overflow-x: auto; padding: 10px 0 2px; }
+        .ruler { position: relative; height: 54px; border: 2px solid var(--ruler); border-radius: 4px; background: repeating-linear-gradient(90deg, rgba(10, 132, 255, .16) 0 1px, transparent 1px 10%); }
+        .ruler::before, .ruler::after { content: ""; position: absolute; top: -6px; bottom: -6px; width: 2px; background: var(--ruler); }
+        .ruler::before { left: 0; }
+        .ruler::after { right: 0; }
+        .ruler-label { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); padding: 2px 8px; border-radius: 6px; background: var(--bg); color: var(--ruler); font-size: 13px; font-weight: 700; white-space: nowrap; }
+        .stage { flex: 1; display: grid; place-items: center; padding: 24px 12px 48px; overflow: auto; }
+        .board-frame { display: inline-block; padding: 16px; border-radius: 10px; background: #ffffff; box-shadow: 0 18px 60px rgba(0, 0, 0, .45); }
+        #boardImage { display: block; max-width: none; height: auto; background: #fff; image-rendering: pixelated; }
+        body.clean .board-frame { padding: 0; }
+        .meta { margin: 12px 0 0; color: var(--muted); font-size: 12px; text-align: center; }
+        .error { margin: 20px; padding: 14px; border: 1px solid #ff6b6b66; border-radius: 10px; color: #ffd7d7; background: #3a1515; }
+        body.fullscreen .toolbar { position: static; }
+        @media (max-width: 560px) {
+            .toolbar { padding: 10px 12px; }
+            .toolbar h1 { font-size: 13px; }
+            .scale-panel { padding: 12px; }
+            .stage { padding: 14px 6px 36px; }
+        }
+    </style>
+</head>
+<body>
+    <header class="toolbar">
+        <h1 id="targetTitle">Calibration target</h1>
+        <div class="toolbar-actions">
+            <button type="button" id="toggleScale">Scale check</button>
+            <button type="button" id="toggleClean">Clean view</button>
+            <button type="button" class="primary" id="fullscreenButton">Fullscreen</button>
+        </div>
+    </header>
+    <section class="scale-panel" id="scalePanel" aria-label="Physical ruler scale check">
+        <p class="scale-copy"><strong>Physical scale check:</strong> hold a real ruler against the blue bar below. Drag the slider until the bar is exactly <strong>50 mm (5 cm)</strong> wide. The board then renders at true physical size on this screen.</p>
+        <div class="scale-controls">
+            <label for="scaleSlider">Screen scale</label>
+            <input id="scaleSlider" type="range" min="1" max="12" step="0.005" value="3.7795">
+            <span class="scale-value" id="scaleValue">3.780 px/mm</span>
+            <button type="button" id="resetScale">Reset scale</button>
+            <span class="scale-value" id="squareInfo"></span>
+        </div>
+        <div class="ruler-wrap">
+            <div class="ruler" id="rulerBar" role="img" aria-label="50 mm ruler reference bar"><span class="ruler-label">50 mm reference</span></div>
+        </div>
+    </section>
+    <main class="stage">
+        <div>
+            <div class="board-frame"><img id="boardImage" alt="Calibration target" hidden></div>
+            <p class="meta" id="boardMeta"></p>
+        </div>
+    </main>
+    <div class="error" id="errorBox" hidden></div>
+    <script>
+        (function () {
+            const params = new URLSearchParams(location.search);
+            const target = (params.get('target') || 'checkerboard').toLowerCase();
+            const STORAGE_KEY = 'stereoLabTargetPxPerMm';
+            const DEFAULT_PX_PER_MM = 96 / 25.4;
+            const RULER_MM = 50;
+            const scalePanel = document.getElementById('scalePanel');
+            const slider = document.getElementById('scaleSlider');
+            const scaleValue = document.getElementById('scaleValue');
+            const squareInfo = document.getElementById('squareInfo');
+            const rulerBar = document.getElementById('rulerBar');
+            const boardImage = document.getElementById('boardImage');
+            const boardFrame = boardImage.parentElement;
+            const boardMeta = document.getElementById('boardMeta');
+            const errorBox = document.getElementById('errorBox');
+            const title = document.getElementById('targetTitle');
+            let meta = null;
+            let pxPerMm = DEFAULT_PX_PER_MM;
+
+            function storedScale() {
+                const raw = parseFloat(localStorage.getItem(STORAGE_KEY));
+                return Number.isFinite(raw) && raw >= 1 && raw <= 12 ? raw : DEFAULT_PX_PER_MM;
+            }
+
+            function renderScale() {
+                pxPerMm = Math.min(12, Math.max(1, pxPerMm));
+                slider.value = String(pxPerMm);
+                scaleValue.textContent = `${pxPerMm.toFixed(3)} px/mm`;
+                const rulerWidth = RULER_MM * pxPerMm;
+                rulerBar.style.width = `${rulerWidth}px`;
+                if (meta) {
+                    const width = meta.widthMm * pxPerMm;
+                    const height = meta.heightMm * pxPerMm;
+                    boardImage.style.width = `${width}px`;
+                    boardImage.style.height = `${height}px`;
+                    const params = meta.params || {};
+                    const square = params.squareSizeMm;
+                    squareInfo.textContent = square ? `1 square = ${square} mm` : '';
+                    boardMeta.textContent = `${meta.targetType === 'charuco' ? 'ChArUco' : 'Checkerboard'} target · board ${meta.widthMm} × ${meta.heightMm} mm · ${Math.round(width)} × ${Math.round(height)} screen px`;
+                }
+                localStorage.setItem(STORAGE_KEY, String(pxPerMm));
+            }
+
+            slider.addEventListener('input', () => {
+                pxPerMm = parseFloat(slider.value);
+                renderScale();
+            });
+            document.getElementById('resetScale').addEventListener('click', () => {
+                pxPerMm = DEFAULT_PX_PER_MM;
+                renderScale();
+            });
+            document.getElementById('toggleScale').addEventListener('click', () => {
+                scalePanel.hidden = !scalePanel.hidden;
+            });
+            document.getElementById('toggleClean').addEventListener('click', () => {
+                document.body.classList.toggle('clean');
+            });
+            document.getElementById('fullscreenButton').addEventListener('click', async () => {
+                try {
+                    if (document.fullscreenElement) await document.exitFullscreen();
+                    else await document.documentElement.requestFullscreen();
+                } catch (error) {
+                    errorBox.hidden = false;
+                    errorBox.textContent = error.message;
+                }
+            });
+            document.addEventListener('fullscreenchange', () => {
+                document.body.classList.toggle('fullscreen', Boolean(document.fullscreenElement));
+            });
+
+            const metaParams = new URLSearchParams();
+            metaParams.set('target', target);
+            if (target === 'charuco') {
+                for (const key of ['squaresAcross', 'squaresDown', 'squareSizeMm', 'markerRatio', 'dictionary']) {
+                    if (params.has(key)) metaParams.set(key, params.get(key));
+                }
+            } else {
+                for (const key of ['columns', 'rows', 'squareSizeMm']) {
+                    if (params.has(key)) metaParams.set(key, params.get(key));
+                }
+            }
+            fetch(`/api/calibration-target/meta?${metaParams.toString()}`, { cache: 'no-store' })
+                .then(response => response.json().then(body => ({ response, body })))
+                .then(({ response, body }) => {
+                    if (!response.ok) throw new Error(body.error || 'Could not load the calibration target.');
+                    meta = body;
+                    title.textContent = meta.targetType === 'charuco' ? 'ChArUco calibration target' : 'Checkerboard calibration target';
+                    boardImage.alt = title.textContent;
+                    boardImage.src = meta.svgUrl;
+                    boardImage.hidden = false;
+                    pxPerMm = storedScale();
+                    renderScale();
+                })
+                .catch(error => {
+                    errorBox.hidden = false;
+                    errorBox.textContent = error.message;
+                });
+            pxPerMm = storedScale();
+            renderScale();
+            if (params.get('fullscreen') === '1') {
+                document.documentElement.requestFullscreen?.().catch(() => {});
+            }
+        })();
+    </script>
+</body>
+</html>
