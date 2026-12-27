@@ -207,9 +207,18 @@ class HilGridTests(unittest.TestCase):
             'translateZ(0)',
             'id="drawerStatus"',
             'id="reloadControls"',
+            'id="revertControls"',
             'id="resetControls"',
             'id="applyControls"',
+            'id="drawerPreviewImage"',
+            'id="drawerPreviewCompare"',
+            'id="drawerPreviewCrosshair"',
             'let dirtyControls = new Set();',
+            'let baselineValues = Object.freeze({});',
+            'PREVIEW_DEBOUNCE_MS = 180',
+            'startPreviewCompare',
+            'revertActiveEdits',
+            'beforeunload',
             'Unsaved changes',
         ):
             self.assertIn(token, page)
