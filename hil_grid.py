@@ -986,6 +986,15 @@ def _resolve_camera_ref(ref) -> tuple[dict | None, str | None]:
     return enrich_camera(cam), None
 
 
+def _sync_alias_to_bridge(payload: dict) -> None:
+    if not bridge_url():
+        return
+    try:
+        remote_bridge_request("POST", "/api/cameras/aliases", payload, timeout=3.0)
+    except Exception:
+        pass
+
+
 def rename_camera(ref, name, state: dict | None = None) -> dict:
     cam, err = _resolve_camera_ref(ref)
     if err:
@@ -994,6 +1003,7 @@ def rename_camera(ref, name, state: dict | None = None) -> dict:
     key = camera_alias_key(cam)
     clean = set_alias_entry(state, key, name)
     save_state(state)
+    _sync_alias_to_bridge({"action": "rename", "by_path": key, "name": clean})
     entry = alias_entry(cam, state)
     return {
         "key": key,
@@ -1029,6 +1039,7 @@ def swap_camera_aliases(source_ref, target_ref, swap_roles: bool = True, state: 
         sw_src["stereo_role"] = role_dst
         sw_dst["stereo_role"] = role_src
     save_state(state)
+    _sync_alias_to_bridge({"action": "swap", "from_by_path": key_src, "to_by_path": key_dst})
     src_entry = alias_entry(src, state)
     dst_entry = alias_entry(dst, state)
     return {
