@@ -428,6 +428,8 @@ COPY_CONTROLS = ["exposure_auto", "exposure_absolute", "gain", "iso_sensitivity"
 _CTRL_LINE_RE = re.compile(r"^\s*([a-z0-9_]+)\s+0x[0-9a-fA-F]+\s+\((int|bool|menu)\)\s*:\s*(.*)$")
 _MENU_ITEM_RE = re.compile(r"^\s+(\d+):\s+(.+?)\s*$")
 _KV_RE = re.compile(r"([A-Za-z_]+)=([^\s]+)")
+_SECTION_RE = re.compile(r"^([A-Z][A-Za-z ]*\bControls)\s*$")
+FOCUS_MODE_ALIASES = ("focus_automatic_continuous", "focus_auto")
 
 
 def _clean_fps(value) -> float | int:
@@ -546,14 +548,26 @@ def parse_v4l2_formats_output(text: str, active_format: str | None = None) -> li
 
 
 def parse_v4l2_ctrl_output(text: str) -> dict[str, dict]:
+    """Parse `v4l2-ctl --list-ctrls-menus` across all control sections.
+
+    Both `User Controls` and `Camera Controls` (where focus lives on UVC
+    cameras) are parsed; section headers only annotate entries and never cause
+    later controls to be dropped.
+    """
     controls: dict[str, dict] = {}
     current: dict | None = None
+    section: str | None = None
     for line in (text or "").splitlines():
+        heading = _SECTION_RE.match(line)
+        if heading:
+            section = heading.group(1).strip()
+            current = None
+            continue
         match = _CTRL_LINE_RE.match(line)
         if match:
             name, ctype, rest = match.groups()
             pairs = dict(_KV_RE.findall(rest))
-            entry: dict = {"name": name, "type": ctype}
+            entry: dict = {"name": name, "type": ctype, "section": section}
             for key in ("min", "max", "step", "default", "value"):
                 if key in pairs:
                     try:
@@ -740,21 +754,37 @@ def set_camera_resolution(cam: dict, resolution, state: dict | None = None) -> d
     }
 
 
-def write_device_control(device: str, control_id: str, value) -> None:
-    aliases = HARDWARE_ALIASES.get(control_id)
-    if not aliases:
-        raise ValueError(f"Unknown or non-hardware control: {control_id}")
-    if not DEVICE_RE.match(device or ""):
-        raise ValueError("Invalid camera device")
-    raw, err = read_device_controls(device)
-    if err:
-        raise RuntimeError(err)
-    alias = next((a for a in aliases if a in (raw or {})), None)
-    if alias is None:
-        raise ValueError(f"Control {control_id} is not reported by this sensor")
-    info = (raw or {})[alias]
-    if info.get("inactive"):
-        raise ValueError(f"Control {control_id} is inactive on this sensor")
+def resolve_control_alias(raw: dict | None, control_id: str) -> str | None:
+    """Return the actual control name reported by the device for an alias id."""
+    for candidate in HARDWARE_ALIASES.get(control_id, ()):
+        if candidate in (raw or {}):
+            return candidate
+    return None
+
+
+def focus_mode_alias(raw: dict | None) -> str | None:
+    for candidate in FOCUS_MODE_ALIASES:
+        if candidate in (raw or {}):
+            return candidate
+    return None
+
+
+def order_focus_updates(values: dict) -> list[tuple[str, object]]:
+    """Order focus updates so reverting to auto-focus ends with AF enabled.
+
+    `focus_absolute` is written first (which also disables AF at the driver
+    level); any explicit `focus_auto` target is applied afterwards. This keeps
+    user changes and baseline reverts deterministic even when the driver marks
+    `focus_absolute` inactive while AF is on.
+    """
+    items = list((values or {}).items())
+    absolute = [item for item in items if item[0] == "focus_absolute"]
+    auto = [item for item in items if item[0] == "focus_auto"]
+    other = [item for item in items if item[0] not in ("focus_absolute", "focus_auto")]
+    return absolute + other + auto
+
+
+def _coerce_control_value(control_id: str, info: dict, value) -> int:
     ctype = info.get("type")
     if ctype == "bool":
         if isinstance(value, bool):
@@ -776,10 +806,35 @@ def write_device_control(device: str, control_id: str, value) -> None:
             ival = int(value)
         except (TypeError, ValueError) as exc:
             raise ValueError("Integer control expects an integer value") from exc
-        if "min" in info and ival < info["min"] or "max" in info and ival > info["max"]:
+        if ("min" in info and ival < info["min"]) or ("max" in info and ival > info["max"]):
             raise ValueError(f"Value {ival} outside range {info.get('min')}..{info.get('max')}")
+    return ival
+
+
+def write_device_control(device: str, control_id: str, value) -> None:
+    aliases = HARDWARE_ALIASES.get(control_id)
+    if not aliases:
+        raise ValueError(f"Unknown or non-hardware control: {control_id}")
+    if not DEVICE_RE.match(device or ""):
+        raise ValueError("Invalid camera device")
+    raw, err = read_device_controls(device)
+    if err:
+        raise RuntimeError(err)
+    alias = resolve_control_alias(raw, control_id)
+    if alias is None:
+        raise ValueError(f"Control {control_id} is not reported by this sensor")
+    info = (raw or {})[alias]
+    # `flags=inactive` is informational (e.g. focus_absolute while AF is on)
+    # and must not block writes; the driver validates the actual state change.
+    ival = _coerce_control_value(control_id, info, value)
+    specs: list[str] = []
+    if control_id == "focus_absolute":
+        af_alias = focus_mode_alias(raw)
+        if af_alias:
+            specs.append(f"{af_alias}=0")
+    specs.append(f"{alias}={ival}")
     if os.path.exists(device):
-        rc, out, err = _run_v4l2([device, f"--set-ctrl={alias}={ival}"])
+        rc, out, err = _run_v4l2([device, f"--set-ctrl={','.join(specs)}"])
         if rc != 0:
             raise RuntimeError((err or out or "v4l2-ctl --set-ctrl failed").strip()[:200])
         return
@@ -895,10 +950,10 @@ def _control_view(defn: dict, raw: dict | None, key: str, state: dict, access_er
         "default": info.get("default"), "value": info.get("value"),
         "menu": menu, "inactive": bool(info.get("inactive")),
     })
-    if info.get("inactive"):
-        base.update({"supported": False, "writable": False, "reason": "Inactive on this sensor (auto mode or read-only)"})
-    else:
-        base.update({"supported": True, "writable": True, "reason": None})
+    # `flags=inactive` is not a capability error: V4L2 marks focus_absolute
+    # inactive whenever auto-focus is enabled, but it remains editable and
+    # writes auto-disable auto-focus first.
+    base.update({"supported": True, "writable": True, "reason": None})
     if ctype == "bool" and base["value"] is not None:
         base["value"] = bool(base["value"])
         base["default"] = bool(base["default"]) if base["default"] is not None else None
@@ -1100,7 +1155,7 @@ def apply_values_to_camera(cam: dict, state: dict, values: dict) -> dict:
     applied, skipped = [], []
     ctrl = camera_controls(cam, state)
     defs = {c["id"]: c for layer in ctrl["layers"] for c in layer["controls"]}
-    for cid, value in values.items():
+    for cid, value in order_focus_updates(values):
         view = defs.get(cid)
         if view is None:
             skipped.append({"control": cid, "reason": "unknown control"})
@@ -1635,12 +1690,22 @@ function effectiveCameraName(cam, slot) {
   const name = String(cam?.effective_name || cam?.display_name || '').trim();
   return name || fallback;
 }
+function orderedControlValues(values) {
+  const ordered = {};
+  const source = values || {};
+  if (Object.prototype.hasOwnProperty.call(source, 'focus_auto')) ordered.focus_auto = source.focus_auto;
+  if (Object.prototype.hasOwnProperty.call(source, 'focus_absolute')) ordered.focus_absolute = source.focus_absolute;
+  Object.keys(source).forEach(key => {
+    if (!Object.prototype.hasOwnProperty.call(ordered, key)) ordered[key] = source[key];
+  });
+  return ordered;
+}
 function controlValuesOnly(values) {
   const result = {};
   Object.keys(values || {}).forEach(key => {
     if (key !== 'display_name') result[key] = values[key];
   });
-  return result;
+  return orderedControlValues(result);
 }
 function currentDisplayName() {
   if (dirtyControls.has('display_name')) return String(pendingValues.get('display_name') || '').trim();
@@ -1764,11 +1829,30 @@ function initDrawerCameraSelect() {
 }
 function markControlDirty(c, el) {
   dirtyControls.add(c.id);
-  const value = readControlValue(c, el);
+  let value = readControlValue(c, el);
+  if (c.id === 'focus_auto' && el.type === 'checkbox') value = el.checked ? 1 : 0;
   pendingValues.set(c.id, value);
   pendingPreviewValues.set(c.id, value);
   const row = el.closest ? el.closest('.control-row') : null;
   if (row) row.classList.add('dirty');
+  if (c.id === 'focus_absolute') {
+    // Changing absolute focus must disable auto-focus in the same batch;
+    // mark the focus-mode control dirty so preview/Apply/Revert stay coherent.
+    const allControls = (currentControls?.layers || []).flatMap(layer => layer.controls || []);
+    const autoControl = allControls.find(item => item.id === 'focus_auto');
+    if (autoControl && autoControl.writable) {
+      dirtyControls.add('focus_auto');
+      pendingValues.set('focus_auto', 0);
+      pendingPreviewValues.set('focus_auto', 0);
+      const autoEl = document.getElementById(`ctl_${currentSlot}_focus_auto`);
+      if (autoEl) {
+        if (autoEl.type === 'checkbox') autoEl.checked = false;
+        else autoEl.value = '0';
+        const autoRow = autoEl.closest ? autoEl.closest('.control-row') : null;
+        if (autoRow) autoRow.classList.add('dirty');
+      }
+    }
+  }
   if (c.id === 'orientation') {
     const orientPreview = document.getElementById('orientPreview');
     if (orientPreview) orientPreview.textContent = `Software preview orientation: ${escHtml(el.value)}° (applied to stream preview via CSS class on this card)`;
@@ -1785,7 +1869,7 @@ async function postControlValues(slot, values) {
   const res = await fetch(`/api/cameras/${slot}/controls`, {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({values: controlValuesOnly(values)})
+    body: JSON.stringify({values: orderedControlValues(controlValuesOnly(values))})
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || 'Update failed');
@@ -1959,10 +2043,11 @@ function dirtyValueMap() {
     if (controlId === 'display_name') return;
     const c = allControls.find(item => item.id === controlId);
     const el = document.getElementById(`ctl_${currentSlot}_${controlId}`);
-    if (c && el) values[controlId] = readControlValue(c, el);
+    if (controlId === 'focus_auto' && pendingValues.has(controlId)) values[controlId] = pendingValues.get(controlId);
+    else if (c && el) values[controlId] = readControlValue(c, el);
     else if (pendingValues.has(controlId)) values[controlId] = pendingValues.get(controlId);
   });
-  return values;
+  return orderedControlValues(values);
 }
 async function revertActiveEdits() {
   clearPreviewDebounce();
@@ -2983,7 +3068,7 @@ class Handler(BaseHTTPRequestHandler):
                 ctrl = camera_controls(cam, state, camera_count=camera_count)
                 defs = {c["id"]: c for layer in ctrl["layers"] for c in layer["controls"]}
                 results = []
-                for cid, value in values.items():
+                for cid, value in order_focus_updates(values):
                     view = defs.get(cid)
                     if view is None:
                         self._json(400, {"error": f"Unknown control: {cid}"}); return

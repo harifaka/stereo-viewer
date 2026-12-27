@@ -10,6 +10,7 @@ import unittest
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
 
 import hil_grid
 
@@ -104,19 +105,65 @@ class HilGridTests(unittest.TestCase):
         self.assertEqual(raw["power_line_frequency"]["type"], "menu")
         self.assertEqual([m["label"] for m in raw["power_line_frequency"]["menu"]], ["Disabled", "50 Hz", "60 Hz"])
         self.assertTrue(raw["focus_absolute"]["inactive"])
+        self.assertEqual(raw["focus_absolute"]["section"], "Camera Controls")
+        self.assertEqual(raw["focus_automatic_continuous"]["section"], "Camera Controls")
         state = {"version": 1, "cameras": {}, "presets": {}}
         view = hil_grid._control_view(hil_grid.CONTROL_DEFS["brightness"], raw, "key", state, None)
         self.assertTrue(view["supported"]); self.assertTrue(view["writable"]); self.assertEqual(view["value"], 60)
         focus = hil_grid._control_view(hil_grid.CONTROL_DEFS["focus_absolute"], raw, "key", state, None)
-        self.assertFalse(focus["supported"]); self.assertIn("Inactive", focus["reason"])
+        self.assertTrue(focus["reported"]); self.assertTrue(focus["supported"]); self.assertTrue(focus["writable"])
+        self.assertTrue(focus["inactive"]); self.assertIsNone(focus["reason"]); self.assertEqual(focus["value"], 143)
         missing = hil_grid._control_view(hil_grid.CONTROL_DEFS["gain"], raw, "key", state, None)
         self.assertFalse(missing["supported"]); self.assertEqual(missing["reason"], "Not reported by sensor")
         fauto = hil_grid._control_view(hil_grid.CONTROL_DEFS["focus_auto"], raw, "key", state, None)
         self.assertTrue(fauto["supported"]); self.assertTrue(fauto["value"])
+        self.assertEqual(fauto["v4l2_name"], "focus_automatic_continuous")
         orient = hil_grid._control_view(hil_grid.CONTROL_DEFS["orientation"], raw, "key", state, None)
         self.assertTrue(orient["supported"]); self.assertEqual(orient["value"], 0)
         role = hil_grid._control_view(hil_grid.CONTROL_DEFS["stereo_role"], raw, "key", state, None)
         self.assertEqual(role["value"], "unassigned")
+
+    def test_focus_legacy_alias_inactive_visible_and_auto_disable_before_absolute(self):
+        legacy_ctls = """User Controls
+
+                     brightness 0x00980900 (int)    : min=0 max=100 step=1 default=50 value=60
+Camera Controls
+
+                 focus_absolute 0x009a090a (int)    : min=0 max=1023 step=1 default=0 value=111 flags=inactive
+                      focus_auto 0x009a0901 (bool)   : default=1 value=1
+"""
+        raw = hil_grid.parse_v4l2_ctrl_output(legacy_ctls)
+        self.assertEqual(raw["focus_auto"]["section"], "Camera Controls")
+        self.assertTrue(raw["focus_auto"]["value"])
+        state = {"version": 1, "cameras": {}, "presets": {}}
+        focus = hil_grid._control_view(hil_grid.CONTROL_DEFS["focus_absolute"], raw, "key", state, None)
+        self.assertTrue(focus["supported"]); self.assertTrue(focus["writable"])
+        self.assertEqual(focus["v4l2_name"], "focus_absolute")
+        fauto = hil_grid._control_view(hil_grid.CONTROL_DEFS["focus_auto"], raw, "key", state, None)
+        self.assertTrue(fauto["supported"]); self.assertEqual(fauto["v4l2_name"], "focus_auto")
+
+        calls = []
+        def fake_run(args, timeout=3.0):
+            calls.append(args)
+            return 0, "", ""
+        with mock.patch.object(hil_grid, "read_device_controls", return_value=(raw, None)), \
+                mock.patch.object(hil_grid.os.path, "exists", return_value=True), \
+                mock.patch.object(hil_grid, "_run_v4l2", side_effect=fake_run):
+            hil_grid.write_device_control("/dev/video0", "focus_absolute", 321)
+            hil_grid.write_device_control("/dev/video0", "focus_auto", False)
+        self.assertEqual(calls[0], ["/dev/video0", "--set-ctrl=focus_auto=0,focus_absolute=321"])
+        self.assertEqual(calls[1], ["/dev/video0", "--set-ctrl=focus_auto=0"])
+
+        modern_ctls = SAMPLE_CTLS
+        modern = hil_grid.parse_v4l2_ctrl_output(modern_ctls)
+        calls.clear()
+        with mock.patch.object(hil_grid, "read_device_controls", return_value=(modern, None)), \
+                mock.patch.object(hil_grid.os.path, "exists", return_value=True), \
+                mock.patch.object(hil_grid, "_run_v4l2", side_effect=fake_run):
+            hil_grid.write_device_control("/dev/video0", "focus_absolute", 500)
+        self.assertEqual(calls[0], ["/dev/video0", "--set-ctrl=focus_automatic_continuous=0,focus_absolute=500"])
+        self.assertEqual([item[0] for item in hil_grid.order_focus_updates({"focus_auto": 1, "brightness": 3, "focus_absolute": 500})],
+                         ["focus_absolute", "brightness", "focus_auto"])
 
     def test_parse_formats_ext_filters_active_format_and_sorts_modes(self):
         mjpeg = hil_grid.parse_v4l2_formats_output(SAMPLE_FORMATS, "MJPEG")

@@ -222,6 +222,16 @@ const serverState = {
         id: 3, key: 'optics', name: 'Optics & Geometry',
         controls: [
           {
+            id: 'focus_auto', label: 'Focus mode', type: 'bool',
+            value: true, writable: true, supported: true, reported: true,
+            v4l2_name: 'focus_automatic_continuous', inactive: false, reason: null,
+          },
+          {
+            id: 'focus_absolute', label: 'Focus (absolute)', type: 'int', min: 0, max: 1023, step: 1,
+            default: 773, value: 773, writable: true, supported: true, reported: true,
+            v4l2_name: 'focus_absolute', inactive: true, reason: null,
+          },
+          {
             id: 'resolution', label: 'Resolution', type: 'menu', software: true,
             value: '640x480', writable: true, supported: true, reported: true,
             menu: [
@@ -336,11 +346,26 @@ async function fakeFetch(url, options = {}) {
     const values = body.values || { [body.control]: body.value };
     postLog.push(JSON.parse(JSON.stringify(values)));
     const results = [];
+    const findControl = id => serverState.controls.layers.flatMap(layer => layer.controls).find(control => control.id === id);
+    const setControl = (id, value) => {
+      const control = findControl(id);
+      if (!control) return null;
+      const previous = control.value;
+      if (control.type === 'bool') control.value = typeof value === 'boolean' ? value : !['0', 'false', ''].includes(String(value).toLowerCase());
+      else control.value = value;
+      return previous;
+    };
+    if (Object.prototype.hasOwnProperty.call(values, 'focus_absolute')) {
+      // Match the real backend: setting focus_absolute disables AF first.
+      setControl('focus_auto', 0);
+      setControl('focus_absolute', Number(values.focus_absolute));
+      results.push({ control: 'focus_absolute', status: 'applied' });
+    }
     for (const layer of serverState.controls.layers) {
       for (const control of layer.controls) {
+        if (control.id === 'focus_absolute') continue;
         if (Object.prototype.hasOwnProperty.call(values, control.id)) {
-          const previous = control.value;
-          control.value = values[control.id];
+          const previous = setControl(control.id, values[control.id]);
           if (control.id === 'resolution') {
             results.push({
               control: 'resolution', status: 'applied', value: values[control.id],
@@ -639,7 +664,75 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   assert.strictEqual(aliasLog.length, aliasesBeforeSwapClose, 'closing after name swap must not re-swap');
   assert.strictEqual(cameraList[0].effective_name, 'Right Stereo');
 
-  console.log('webcam drawer runtime check OK: live preview, debounced preview, resolution reconnect, revert on close, alias naming/swap, and apply persistence');
+  // Manual focus: inactive focus_absolute remains editable, live preview/Apply
+  // disable AF in the same batch, and Escape/Close restores the baseline AF state.
+  postLog.length = 0;
+  await api.openDrawer(0);
+  api.setLayer(3);
+  const focusAuto = document.getElementById('ctl_0_focus_auto');
+  let focusAbsolute = document.getElementById('ctl_0_focus_absolute');
+  assert(focusAuto && focusAbsolute, 'focus mode and focus_absolute should render in Layer 3');
+  assert.strictEqual(focusAbsolute.disabled, false, 'inactive focus_absolute must remain editable');
+  assert.strictEqual(api.getBaseline().focus_auto, true, 'baseline should snapshot auto-focus state');
+  assert.strictEqual(api.getBaseline().focus_absolute, 773, 'baseline should snapshot focus_absolute');
+  focusAbsolute.focus();
+  focusAbsolute.value = '600';
+  focusAbsolute.dispatch('input');
+  assert(api.isDirty('focus_absolute'), 'focus_absolute edit should be dirty');
+  assert(api.isDirty('focus_auto'), 'moving focus_absolute should mark auto-focus disabled');
+  assert.strictEqual(focusAuto.checked, false, 'focus mode toggle should reflect manual focus');
+  await wait(240);
+  assert.deepStrictEqual(postLog[postLog.length - 1], { focus_auto: 0, focus_absolute: 600 });
+  assert.strictEqual(controlValue('focus_auto'), false, 'live preview should disable auto-focus');
+  assert.strictEqual(controlValue('focus_absolute'), 600, 'live preview should apply focus_absolute');
+
+  const postsBeforeEscape = postLog.length;
+  document._emit('keydown', { key: 'Escape', preventDefault() {}, stopPropagation() {} });
+  await wait(140);
+  assert(!drawer.classList.contains('open'), 'Escape should close the drawer');
+  assert(postLog.length >= postsBeforeEscape + 1, 'Escape should revert dirty focus edits');
+  const escapeRestore = postLog[postLog.length - 1];
+  assert.strictEqual(escapeRestore.focus_auto, true, 'revert should restore baseline auto-focus');
+  assert.strictEqual(escapeRestore.focus_absolute, 773, 'revert should restore baseline focus_absolute');
+  assert.strictEqual(controlValue('focus_auto'), true, 'auto-focus should be restored on Escape');
+  assert.strictEqual(controlValue('focus_absolute'), 773, 'focus_absolute should be restored on Escape');
+
+  postLog.length = 0;
+  await api.openDrawer(0);
+  api.setLayer(3);
+  focusAbsolute = document.getElementById('ctl_0_focus_absolute');
+  focusAbsolute.focus();
+  focusAbsolute.value = '650';
+  focusAbsolute.dispatch('input');
+  await wait(240);
+  await api.applyControls();
+  assert.strictEqual(status.textContent, 'Saved');
+  assert.strictEqual(api.getBaseline().focus_auto, false, 'apply should commit manual focus mode');
+  assert.strictEqual(api.getBaseline().focus_absolute, 650, 'apply should commit focus_absolute');
+  assert(!api.isDirty('focus_absolute') && !api.isDirty('focus_auto'));
+  const postsAfterFocusApply = postLog.length;
+  await api.closeDrawer();
+  assert.strictEqual(postLog.length, postsAfterFocusApply, 'close after applied focus must not revert');
+  assert.strictEqual(controlValue('focus_auto'), false);
+  assert.strictEqual(controlValue('focus_absolute'), 650);
+
+  postLog.length = 0;
+  await api.openDrawer(0);
+  api.setLayer(3);
+  const focusAutoToggle = document.getElementById('ctl_0_focus_auto');
+  focusAutoToggle.focus();
+  focusAutoToggle.checked = true;
+  focusAutoToggle.dispatch('change');
+  await wait(240);
+  assert.deepStrictEqual(postLog[postLog.length - 1], { focus_auto: 1 });
+  const postsBeforeFocusRevert = postLog.length;
+  await api.revertActiveEdits();
+  assert.strictEqual(postLog.length, postsBeforeFocusRevert + 1);
+  assert.strictEqual(postLog[postLog.length - 1].focus_auto, false, 'revert should restore manual focus baseline');
+  assert.strictEqual(controlValue('focus_auto'), false);
+  await api.closeDrawer();
+
+  console.log('webcam drawer runtime check OK: live preview, debounced preview, focus manual/AF batch and revert, resolution reconnect, revert on close, alias naming/swap, and apply persistence');
 })().catch(error => {
   console.error(error);
   process.exit(1);
