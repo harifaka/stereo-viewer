@@ -39,15 +39,21 @@ class MultiCameraRuntimeTests(unittest.TestCase):
         for token in (
             'id="drawerStatus"',
             'id="reloadControls"',
+            'id="revertControls"',
             'id="resetControls"',
             'id="applyControls"',
+            'id="drawerPreviewImage"',
             "let dirtyControls = new Set();",
             "let pendingValues = new Map();",
+            "let baselineValues = Object.freeze({});",
             "document.activeElement",
             "Unsaved changes",
             "setDrawerStatus('Saved', 'saved')",
             "if (!force && sameCamera && drawer.classList.contains('open'))",
             "syncControlRowsFromModel()",
+            "PREVIEW_DEBOUNCE_MS = 180",
+            "revertActiveEdits",
+            "beforeunload",
         ):
             self.assertIn(token, source)
         refresh_block = source[source.index("async function refreshInventory"):source.index("setInterval(refreshInventory")]

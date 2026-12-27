@@ -203,6 +203,8 @@ const serverState = {
   },
 };
 
+const postLog = [];
+
 function jsonResponse(payload, ok = true) {
   return {
     ok,
@@ -223,6 +225,7 @@ async function fakeFetch(url, options = {}) {
   if (pathname === '/api/cameras/0/controls' && options.method === 'POST') {
     const body = JSON.parse(options.body || '{}');
     const values = body.values || { [body.control]: body.value };
+    postLog.push(JSON.parse(JSON.stringify(values)));
     for (const layer of serverState.controls.layers) {
       for (const control of layer.controls) {
         if (Object.prototype.hasOwnProperty.call(values, control.id)) control.value = values[control.id];
@@ -247,9 +250,10 @@ const sandbox = {
   console,
   document,
   localStorage,
+  navigator: {},
   fetch: fakeFetch,
-  setTimeout: () => 0,
-  clearTimeout: () => {},
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  clearTimeout: id => clearTimeout(id),
   setInterval: () => 0,
   clearInterval: () => {},
   URL,
@@ -267,10 +271,13 @@ const exportCode = `
   closeDrawer,
   loadControls,
   applyControls,
+  revertActiveEdits,
   refreshInventory,
   refreshStates,
   getActiveLayer: () => activeLayer,
   getCurrentSlot: () => currentSlot,
+  getBaseline: () => baselineValues,
+  getPreviewStreamSlot: () => previewStreamSlot,
   isDirty: (id) => dirtyControls.has(id),
   getPending: (id) => pendingValues.get(id)
 };
@@ -283,24 +290,50 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   const api = sandbox.__webcamTest;
   const drawer = document.getElementById('settingsDrawer');
   const layerContent = document.getElementById('layerContent');
-  api.openDrawer(0);
-  await wait(40);
+  const previewImage = document.getElementById('drawerPreviewImage');
+  const previewBadge = document.getElementById('drawerPreviewBadge');
+  const status = document.getElementById('drawerStatus');
+
+  await api.openDrawer(0);
   assert(drawer.classList.contains('open'), 'drawer should open');
   assert.strictEqual(api.getActiveLayer(), 1, 'drawer should open on layer 1');
+  assert.strictEqual(previewImage.getAttribute('src'), '/cam0/stream');
+  assert.strictEqual(previewImage.hidden, false);
+  assert(api.getPreviewStreamSlot() === 0);
+  assert(previewBadge.textContent.includes('cam0'), 'preview badge should show selected slot');
+  const baseline = api.getBaseline();
+  assert.strictEqual(baseline.brightness, 50, 'baseline should snapshot brightness');
+  assert.strictEqual(baseline.exposure_auto, 1, 'baseline should snapshot menu value');
+  assert(Object.isFrozen(baseline), 'baseline snapshot should be immutable');
+
   let slider = document.getElementById('ctl_0_brightness');
   let select = document.getElementById('ctl_0_exposure_auto');
   assert(slider && select, 'controls should render');
+  const rowsBefore = layerContent._rows;
+  const tabCount = document.getElementById('layerTabs').children.length;
 
   slider.focus();
+  slider.value = '70';
+  slider.dispatch('input');
+  slider.value = '71';
+  slider.dispatch('input');
   slider.value = '73';
   slider.dispatch('input');
+  assert.strictEqual(status.textContent, 'Unsaved changes');
+  assert(api.isDirty('brightness'));
+  assert.strictEqual(document.activeElement, slider, 'editing should keep focus on the slider');
+  assert.strictEqual(postLog.length, 0, 'live preview POST should be debounced');
+  await wait(90);
+  assert.strictEqual(postLog.length, 0, 'rapid drag changes should coalesce before debounce');
+  await wait(160);
+  assert.strictEqual(postLog.length, 1, 'debounced live preview should send one POST');
+  assert.deepStrictEqual(postLog[0], { brightness: 73 }, 'live preview should send the latest coalesced value');
+
   select.focus();
   select.value = '3';
   select.dispatch('change');
-  assert.strictEqual(document.getElementById('drawerStatus').textContent, 'Unsaved changes');
-  assert(api.isDirty('brightness') && api.isDirty('exposure_auto'));
-  const rowsBefore = layerContent._rows;
-  const tabCount = document.getElementById('layerTabs').children.length;
+  await wait(240);
+  assert.deepStrictEqual(postLog[postLog.length - 1], { exposure_auto: '3' });
 
   await api.refreshInventory();
   await api.refreshStates();
@@ -309,22 +342,71 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   assert(drawer.classList.contains('open'), 'poll must keep drawer open');
   assert.strictEqual(api.getActiveLayer(), 1, 'poll must keep active layer');
   assert.strictEqual(layerContent._rows, rowsBefore, 'poll must not re-render controls via innerHTML');
-  assert.strictEqual(document.getElementById('drawerStatus').textContent, 'Unsaved changes');
+  assert.strictEqual(previewImage.getAttribute('src'), '/cam0/stream', 'poll must not reset preview stream');
+  assert.strictEqual(document.getElementById('layerTabs').children.length, tabCount);
+  assert.strictEqual(status.textContent, 'Unsaved changes');
   assert.strictEqual(String(document.getElementById('ctl_0_brightness').value), '73');
   assert.strictEqual(String(document.getElementById('ctl_0_exposure_auto').value), '3');
   assert.strictEqual(api.getPending('brightness'), 73);
+  assert.strictEqual(document.activeElement, select, 'poll must not steal focus');
 
+  const postsBeforeClose = postLog.length;
+  await api.closeDrawer();
+  assert(!drawer.classList.contains('open'), 'close should close drawer');
+  assert.strictEqual(previewImage.getAttribute('src'), null, 'close must detach preview stream');
+  assert.strictEqual(api.getPreviewStreamSlot(), null);
+  assert.strictEqual(postLog.length, postsBeforeClose + 1, 'close with dirty edits should restore baseline');
+  assert.deepStrictEqual(postLog[postLog.length - 1], JSON.parse(JSON.stringify(baseline)), 'close should send exact baseline snapshot');
+  assert.strictEqual(serverState.controls.layers[0].controls[1].value, 50);
+  assert.strictEqual(serverState.controls.layers[0].controls[0].value, 1);
+
+  postLog.length = 0;
+  await api.openDrawer(0);
+  assert.strictEqual(previewImage.getAttribute('src'), '/cam0/stream');
+  slider = document.getElementById('ctl_0_brightness');
+  slider.focus();
+  slider.value = '88';
+  slider.dispatch('input');
+  await wait(240);
+  assert.deepStrictEqual(postLog[postLog.length - 1], { brightness: 88 });
+  const postsBeforeApply = postLog.length;
   document.activeElement = document.getElementById('applyControls');
   await api.applyControls();
   assert(drawer.classList.contains('open'), 'apply must keep drawer open');
-  assert.strictEqual(document.getElementById('drawerStatus').textContent, 'Saved');
-  assert.strictEqual(document.activeElement.id, 'ctl_0_exposure_auto');
-  assert.strictEqual(String(document.getElementById('ctl_0_brightness').value), '73');
-  assert.strictEqual(String(document.getElementById('ctl_0_exposure_auto').value), '3');
-  assert.strictEqual(serverState.controls.layers[0].controls[1].value, 73);
-  assert.strictEqual(String(serverState.controls.layers[0].controls[0].value), '3');
+  assert.strictEqual(status.textContent, 'Saved');
+  assert.strictEqual(document.activeElement.id, 'ctl_0_brightness', 'apply should restore focus');
+  assert.strictEqual(postLog.length, postsBeforeApply + 1, 'apply should commit dirty values');
+  assert.strictEqual(serverState.controls.layers[0].controls[1].value, 88);
+  assert.strictEqual(api.getBaseline().brightness, 88, 'apply should update baseline snapshot');
   assert(!api.isDirty('brightness'));
-  console.log('webcam drawer runtime check OK: polls preserve focus/edits and Apply persists');
+
+  const postsAfterApply = postLog.length;
+  await api.closeDrawer();
+  assert(!drawer.classList.contains('open'));
+  assert.strictEqual(postLog.length, postsAfterApply, 'close after apply must not revert committed edits');
+  assert.strictEqual(serverState.controls.layers[0].controls[1].value, 88);
+
+  postLog.length = 0;
+  await api.openDrawer(0);
+  slider = document.getElementById('ctl_0_brightness');
+  slider.focus();
+  slider.value = '61';
+  slider.dispatch('input');
+  await wait(240);
+  assert.deepStrictEqual(postLog[postLog.length - 1], { brightness: 61 });
+  const postsBeforeRevert = postLog.length;
+  await api.revertActiveEdits();
+  assert(drawer.classList.contains('open'), 'revert should keep drawer open');
+  assert.strictEqual(status.textContent, 'Saved');
+  assert.strictEqual(String(document.getElementById('ctl_0_brightness').value), '88');
+  assert.strictEqual(serverState.controls.layers[0].controls[1].value, 88);
+  assert(!api.isDirty('brightness'));
+  assert.strictEqual(postLog.length, postsBeforeRevert + 1);
+  const postsAfterRevert = postLog.length;
+  await api.closeDrawer();
+  assert.strictEqual(postLog.length, postsAfterRevert, 'close after revert must not send another revert');
+
+  console.log('webcam drawer runtime check OK: live preview, debounced preview, revert on close, and apply persistence');
 })().catch(error => {
   console.error(error);
   process.exit(1);

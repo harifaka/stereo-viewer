@@ -938,8 +938,21 @@ PAGE_TEMPLATE = '''<!doctype html>
   .drawer-status.saved { color:var(--green); }
   .drawer-status.error { color:#ff9ca7; }
   .control-row.dirty { border-color:#6b5425; }
-  .drawer-body { flex:1; overflow-y:auto; padding:12px 16px 20px; }
-  .layer-tabs { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:12px; }
+  .drawer-body { flex:1; overflow-y:auto; padding:0 16px 20px; }
+  .drawer-preview { position:sticky; top:0; z-index:4; margin:0 -16px 10px; padding:10px 16px 12px; background:#0d1219; border-bottom:1px solid var(--border); }
+  .drawer-preview-frame { position:relative; width:min(100%, 360px); aspect-ratio:4/3; margin:0 auto; overflow:hidden; border:1px solid var(--border); border-radius:10px; background:#000; display:flex; align-items:center; justify-content:center; }
+  .drawer-preview-stream { display:block; width:100%; height:100%; object-fit:contain; transform:translateZ(0); }
+  .drawer-preview-stream[hidden] { display:none; }
+  .drawer-preview-badge, .drawer-preview-compare { position:absolute; top:8px; padding:3px 8px; border:1px solid rgba(255,255,255,.16); border-radius:999px; background:rgba(7,10,14,.78); color:#dce8f6; font-size:.68rem; font-family:ui-monospace,monospace; pointer-events:none; }
+  .drawer-preview-badge { left:8px; max-width:70%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .drawer-preview-compare { right:8px; border-color:#7a5a20; color:var(--amber); }
+  .drawer-preview-compare[hidden] { display:none; }
+  .drawer-preview-crosshair { display:none; position:absolute; inset:0; pointer-events:none; background:linear-gradient(to right, transparent calc(50% - .5px), rgba(71,224,139,.85) 50%, transparent calc(50% + .5px)), linear-gradient(to bottom, transparent calc(50% - .5px), rgba(71,224,139,.85) 50%, transparent calc(50% + .5px)); }
+  .drawer-preview-frame.crosshair-on .drawer-preview-crosshair { display:block; }
+  .drawer-preview-controls { display:flex; flex-wrap:wrap; align-items:center; justify-content:center; gap:8px; margin-top:8px; }
+  .drawer-preview-controls .btn.active { border-color:var(--amber); color:var(--amber); }
+  .drawer-preview-controls select { max-width:170px; }
+  .layer-tabs { display:flex; gap:6px; flex-wrap:wrap; margin-top:8px; margin-bottom:12px; }
   .layer-tab { border:1px solid var(--border); background:var(--panel); color:var(--muted); border-radius:8px; padding:6px 9px; cursor:pointer; font-size:.74rem; }
   .layer-tab.active { background:#173d66; border-color:#2f6ba3; color:#e6f3ff; }
   .control-row { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:10px 12px; margin-bottom:8px; }
@@ -999,10 +1012,24 @@ PAGE_TEMPLATE = '''<!doctype html>
   <div class="drawer-toolbar">
     <span class="drawer-status" id="drawerStatus" role="status" aria-live="polite"></span>
     <button class="btn" type="button" id="reloadControls">Reload</button>
+    <button class="btn" type="button" id="revertControls">Revert</button>
     <button class="btn" type="button" id="resetControls">Reset</button>
     <button class="btn primary" type="button" id="applyControls">Apply</button>
   </div>
   <div class="drawer-body">
+    <div class="drawer-preview" id="drawerPreview" aria-label="Live camera preview">
+      <div class="drawer-preview-frame" id="drawerPreviewFrame">
+        <img class="drawer-preview-stream" id="drawerPreviewImage" alt="Selected camera live preview" hidden>
+        <div class="drawer-preview-crosshair" id="drawerPreviewCrosshairOverlay" aria-hidden="true"></div>
+        <div class="drawer-preview-badge" id="drawerPreviewBadge">—</div>
+        <div class="drawer-preview-compare" id="drawerPreviewCompareBadge" hidden>BEFORE</div>
+      </div>
+      <div class="drawer-preview-controls">
+        <select id="drawerCameraSelect" aria-label="Preview camera"></select>
+        <button class="btn" type="button" id="drawerPreviewCrosshair" aria-pressed="false">Crosshair</button>
+        <button class="btn" type="button" id="drawerPreviewCompare">Hold to compare</button>
+      </div>
+    </div>
     <div class="layer-tabs" id="layerTabs"></div>
     <div id="layerContent"><p class="status-note">Loading live V4L2 controls… Layer 1 — Exposure &amp; Sensor · Layer 2 — Color &amp; Image · Layer 3 — Optics &amp; Geometry · Layer 4 — Calibration &amp; Profiles</p></div>
   </div>
@@ -1057,7 +1084,17 @@ document.addEventListener('click', async event => {
 function escHtml(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 let dirtyControls = new Set();
 let pendingValues = new Map();
+let pendingPreviewValues = new Map();
+let baselineValues = Object.freeze({});
 let lastFocusedControl = null;
+let previewDebounceTimer = null;
+let previewFlushInFlight = false;
+let previewFlushQueued = false;
+let previewFlushPromise = null;
+let previewRetryTimer = null;
+let previewStreamSlot = null;
+let previewCompareActive = false;
+const PREVIEW_DEBOUNCE_MS = 180;
 
 function setDrawerStatus(message, state = '') {
   const el = document.getElementById('drawerStatus');
@@ -1069,56 +1106,281 @@ function isEditingFocus() {
   const active = document.activeElement;
   return Boolean(active && active !== document.body && typeof active.closest === 'function' && active.closest('#settingsDrawer') && /^(INPUT|SELECT|TEXTAREA)$/.test(active.tagName || ''));
 }
+function clearPreviewDebounce() {
+  if (previewDebounceTimer) clearTimeout(previewDebounceTimer);
+  previewDebounceTimer = null;
+}
+function clearPreviewRetry() {
+  if (previewRetryTimer) clearTimeout(previewRetryTimer);
+  previewRetryTimer = null;
+}
 function resetDrawerEditState() {
   dirtyControls.clear();
   pendingValues.clear();
+  pendingPreviewValues.clear();
+  previewFlushQueued = false;
+  clearPreviewDebounce();
   lastFocusedControl = null;
+}
+function snapshotControlValues(controls) {
+  const values = {};
+  if (!controls || !Array.isArray(controls.layers)) return Object.freeze(values);
+  controls.layers.forEach(layer => (layer.controls || []).forEach(c => {
+    if (c && c.writable && c.value !== undefined && c.value !== null) values[c.id] = c.value;
+  }));
+  return Object.freeze(values);
 }
 function readControlValue(c, el) {
   let value = el.type === 'checkbox' ? el.checked : el.value;
   if (c.type === 'int' || (c.type === 'menu' && c.min !== undefined && c.min !== null)) value = Number(value);
   return value;
 }
+function previewValue(controlId, fallback) {
+  if (previewCompareActive && Object.prototype.hasOwnProperty.call(baselineValues, controlId)) return baselineValues[controlId];
+  if (pendingValues.has(controlId)) return pendingValues.get(controlId);
+  return fallback;
+}
+function findInventoryCamera(slot) {
+  return currentInventoryCameras.find(item => Number(camSlot(item)) === Number(slot)) || null;
+}
+function schedulePreviewRetry(slot) {
+  if (previewRetryTimer) return;
+  previewRetryTimer = setTimeout(() => {
+    previewRetryTimer = null;
+    if (!drawer.classList.contains('open') || currentSlot === null || Number(currentSlot) !== Number(slot)) return;
+    const img = document.getElementById('drawerPreviewImage');
+    if (img) img.src = `/cam${slot}/stream?retry=${Date.now()}`;
+  }, 2000);
+}
+function mountDrawerPreview(slot, controls = null) {
+  const targetSlot = Number(slot);
+  const img = document.getElementById('drawerPreviewImage');
+  const badge = document.getElementById('drawerPreviewBadge');
+  const select = document.getElementById('drawerCameraSelect');
+  const camera = controls || findInventoryCamera(targetSlot);
+  const label = (controls && controls.label) || camera?.label || `cam${targetSlot}`;
+  const model = (controls && controls.model) || camera?.model || 'USB V4L2 Camera';
+  if (badge) badge.textContent = `${label} · ${model}`;
+  if (select && Number(select.value) !== targetSlot) select.value = String(targetSlot);
+  if (!img) return;
+  if (Number(previewStreamSlot) !== targetSlot || !img.getAttribute('src')) {
+    clearPreviewRetry();
+    previewStreamSlot = targetSlot;
+    img.hidden = false;
+    img.alt = `${label} live preview`;
+    img.src = `/cam${targetSlot}/stream`;
+  }
+  if (currentControls && Number(currentControls.slot) === targetSlot) updateOrientationPreview();
+}
+function detachDrawerPreview() {
+  clearPreviewRetry();
+  previewCompareActive = false;
+  previewStreamSlot = null;
+  const img = document.getElementById('drawerPreviewImage');
+  if (img) {
+    img.removeAttribute('src');
+    img.hidden = true;
+    img.style.transform = 'none';
+  }
+  const compareBadge = document.getElementById('drawerPreviewCompareBadge');
+  if (compareBadge) compareBadge.hidden = true;
+  const compareButton = document.getElementById('drawerPreviewCompare');
+  if (compareButton) compareButton.classList.remove('active');
+}
+function initDrawerCameraSelect() {
+  const select = document.getElementById('drawerCameraSelect');
+  if (!select) return;
+  const cameras = currentInventoryCameras.length
+    ? currentInventoryCameras
+    : [0, 1, 2, 3].map(slot => ({ slot, label: `cam${slot}` }));
+  select.replaceChildren();
+  cameras.forEach(camera => {
+    const slot = Number(camSlot(camera));
+    const option = document.createElement('option');
+    option.value = String(slot);
+    option.textContent = camera.label || `cam${slot}`;
+    select.appendChild(option);
+  });
+  if (currentSlot !== null) select.value = String(currentSlot);
+  select.addEventListener('change', () => { openDrawer(Number(select.value)); });
+}
 function markControlDirty(c, el) {
   dirtyControls.add(c.id);
-  pendingValues.set(c.id, readControlValue(c, el));
+  const value = readControlValue(c, el);
+  pendingValues.set(c.id, value);
+  pendingPreviewValues.set(c.id, value);
   const row = el.closest ? el.closest('.control-row') : null;
   if (row) row.classList.add('dirty');
   if (c.id === 'orientation') {
     const orientPreview = document.getElementById('orientPreview');
     if (orientPreview) orientPreview.textContent = `Software preview orientation: ${escHtml(el.value)}° (applied to stream preview via CSS class on this card)`;
   }
+  updateOrientationPreview();
   setDrawerStatus('Unsaved changes', 'dirty');
+  clearPreviewDebounce();
+  previewDebounceTimer = setTimeout(() => {
+    previewDebounceTimer = null;
+    flushLivePreview();
+  }, PREVIEW_DEBOUNCE_MS);
 }
-function openDrawer(slot) {
+async function postControlValues(slot, values) {
+  const res = await fetch(`/api/cameras/${slot}/controls`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({values})
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Update failed');
+  return data;
+}
+async function flushLivePreview() {
+  if (previewCompareActive) return previewFlushPromise;
+  if (previewFlushInFlight) {
+    previewFlushQueued = true;
+    return previewFlushPromise;
+  }
+  if (!pendingPreviewValues.size || currentSlot === null || !currentControls) return null;
+  const slot = Number(currentSlot);
+  const values = {};
+  pendingPreviewValues.forEach((value, controlId) => { values[controlId] = value; });
+  pendingPreviewValues.clear();
+  previewFlushInFlight = true;
+  previewFlushQueued = false;
+  const promise = (async () => {
+    try {
+      await postControlValues(slot, values);
+    } catch (e) {
+      setDrawerStatus(e.message, 'error');
+      const st = document.getElementById('controlStatus');
+      if (st) { st.className = 'status-note error'; st.textContent = e.message; }
+    } finally {
+      previewFlushInFlight = false;
+      if ((previewFlushQueued || pendingPreviewValues.size) && !previewCompareActive && currentSlot !== null && Number(currentSlot) === slot) {
+        previewFlushQueued = false;
+        clearPreviewDebounce();
+        previewDebounceTimer = setTimeout(() => {
+          previewDebounceTimer = null;
+          flushLivePreview();
+        }, PREVIEW_DEBOUNCE_MS);
+      }
+    }
+  })();
+  previewFlushPromise = promise;
+  return promise;
+}
+async function waitForPreviewIdle() {
+  clearPreviewDebounce();
+  pendingPreviewValues.clear();
+  previewFlushQueued = false;
+  if (previewFlushPromise) {
+    try { await previewFlushPromise; } catch (e) {}
+  }
+  clearPreviewDebounce();
+}
+function dirtyValueMap() {
+  const values = {};
+  const allControls = (currentControls?.layers || []).flatMap(layer => layer.controls || []);
+  [...dirtyControls].forEach(controlId => {
+    const c = allControls.find(item => item.id === controlId);
+    const el = document.getElementById(`ctl_${currentSlot}_${controlId}`);
+    if (c && el) values[controlId] = readControlValue(c, el);
+    else if (pendingValues.has(controlId)) values[controlId] = pendingValues.get(controlId);
+  });
+  return values;
+}
+async function revertActiveEdits() {
+  clearPreviewDebounce();
+  pendingPreviewValues.clear();
+  previewFlushQueued = false;
+  if (previewFlushPromise) {
+    try { await previewFlushPromise; } catch (e) {}
+  }
+  clearPreviewDebounce();
+  if (!dirtyControls.size) return true;
+  const slot = Number(currentSlot);
+  const restore = Object.assign({}, baselineValues);
+  if (!Object.keys(restore).length) {
+    dirtyControls.clear();
+    pendingValues.clear();
+    return true;
+  }
+  setDrawerStatus('Reverting…', '');
+  try {
+    const data = await postControlValues(slot, restore);
+    if (data && data.controls) {
+      currentControls = data.controls;
+    } else if (currentControls) {
+      (currentControls.layers || []).forEach(layer => (layer.controls || []).forEach(c => {
+        if (Object.prototype.hasOwnProperty.call(restore, c.id)) c.value = restore[c.id];
+      }));
+    }
+    dirtyControls.clear();
+    pendingValues.clear();
+    previewCompareActive = false;
+    const compareBadge = document.getElementById('drawerPreviewCompareBadge');
+    if (compareBadge) compareBadge.hidden = true;
+    const compareButton = document.getElementById('drawerPreviewCompare');
+    if (compareButton) compareButton.classList.remove('active');
+    syncControlRowsFromModel(true);
+    setDrawerStatus('Saved', 'saved');
+    return true;
+  } catch (e) {
+    setDrawerStatus(e.message, 'error');
+    return false;
+  }
+}
+async function openDrawer(slot) {
   const targetSlot = Number(slot);
   const wasOpen = drawer.classList.contains('open');
-  if (wasOpen && Number(currentSlot) === targetSlot) return;
+  if (wasOpen && currentSlot !== null && Number(currentSlot) === targetSlot) return;
+  if (wasOpen && currentSlot !== null && Number(currentSlot) !== targetSlot && dirtyControls.size) {
+    const ok = await revertActiveEdits();
+    if (!ok) return;
+  }
   currentSlot = targetSlot;
   activeLayer = 1;
   resetDrawerEditState();
+  baselineValues = Object.freeze({});
+  detachDrawerPreview();
   drawer.classList.add('open'); backdrop.classList.add('open');
   setDrawerStatus('Loading…', '');
   document.getElementById('layerTabs').innerHTML = '';
   document.getElementById('layerContent').innerHTML = '<p class="status-note">Loading live V4L2 controls…</p>';
-  loadControls(false, { force: true });
+  mountDrawerPreview(targetSlot, findInventoryCamera(targetSlot));
+  const select = document.getElementById('drawerCameraSelect');
+  if (select) select.value = String(targetSlot);
+  await loadControls(false, { force: true });
 }
-function closeDrawer() { drawer.classList.remove('open'); backdrop.classList.remove('open'); }
-document.getElementById('closeDrawer').addEventListener('click', closeDrawer);
-backdrop.addEventListener('click', closeDrawer);
+async function closeDrawer() {
+  if (!drawer.classList.contains('open')) return;
+  const ok = await revertActiveEdits();
+  if (!ok) return;
+  detachDrawerPreview();
+  drawer.classList.remove('open'); backdrop.classList.remove('open');
+  resetDrawerEditState();
+  baselineValues = Object.freeze({});
+  currentSlot = null;
+}
+document.getElementById('closeDrawer').addEventListener('click', () => { closeDrawer(); });
+backdrop.addEventListener('click', () => { closeDrawer(); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeDrawer(); });
 document.addEventListener('focusin', event => {
   const target = event.target;
   if (!target || typeof target.closest !== 'function' || !target.closest('#settingsDrawer')) return;
   if (/^(INPUT|SELECT|TEXTAREA)$/.test(target.tagName || '')) lastFocusedControl = target;
 });
-document.getElementById('reloadControls').addEventListener('click', () => {
-  resetDrawerEditState();
-  loadControls(true, { force: true });
+document.getElementById('reloadControls').addEventListener('click', async () => {
+  const ok = await revertActiveEdits();
+  if (!ok) return;
+  await loadControls(true, { force: true });
 });
-document.getElementById('resetControls').addEventListener('click', () => {
-  resetDrawerEditState();
-  loadControls(true, { force: true });
+document.getElementById('revertControls').addEventListener('click', async () => {
+  await revertActiveEdits();
+});
+document.getElementById('resetControls').addEventListener('click', async () => {
+  const ok = await revertActiveEdits();
+  if (!ok) return;
+  await loadControls(true, { force: true });
 });
 document.getElementById('applyControls').addEventListener('click', () => { applyControls(); });
 function controlRow(camSlot, c) {
@@ -1140,9 +1402,9 @@ function controlRow(camSlot, c) {
     input = `<div class="control-reason">Value: ${escHtml(c.value ?? '—')}</div>`;
   }
   return `<div class="control-row ${disabled ? 'unsupported' : ''}" data-control="${escHtml(c.id)}">
-    <div class="control-top"><span class="control-name">${escHtml(c.label)} <code>${escHtml(c.id)}</code></span>${badge}</div>
+    <div class="control-top"><span class="control-name">${escHtml(c.label)}</span>${badge}</div>
     ${input}
-    ${c.v4l2_name ? `<div class="control-reason">v4l2: ${escHtml(c.v4l2_name)} · current: ${escHtml(c.value ?? '—')}</div>` : ''}
+    ${c.v4l2_name ? `<div class="control-reason">v4l2: <code>${escHtml(c.v4l2_name)}</code> · current: ${escHtml(c.value ?? '—')}</div>` : ''}
   </div>`;
 }
 function findControlRow(controlId) {
@@ -1153,22 +1415,26 @@ function updateOrientationPreview() {
   if (!currentControls || !currentControls.layers) return;
   const allControls = currentControls.layers.flatMap(l => l.controls || []);
   const orientControl = allControls.find(c => c.id === 'orientation') || {};
-  const orient = pendingValues.has('orientation') ? pendingValues.get('orientation') : orientControl.value;
+  const flipH = allControls.find(c => c.id === 'flip_horizontal') || {};
+  const flipV = allControls.find(c => c.id === 'flip_vertical') || {};
+  const orient = previewValue('orientation', orientControl.value);
+  const fh = previewValue('flip_horizontal', flipH.value) ? -1 : 1;
+  const fv = previewValue('flip_vertical', flipV.value) ? -1 : 1;
+  const transform = `translateZ(0) rotate(${Number(orient || 0)}deg) scale(${fh}, ${fv})`;
   document.querySelectorAll(`.cam-card[data-slot="${currentControls.slot}"] img.cam-stream`).forEach(img => {
-    const flips = allControls.filter(c => c.id === 'flip_horizontal' || c.id === 'flip_vertical');
-    const fh = ((pendingValues.has('flip_horizontal') ? pendingValues.get('flip_horizontal') : (flips.find(c => c.id === 'flip_horizontal') || {}).value) ? -1 : 1);
-    const fv = ((pendingValues.has('flip_vertical') ? pendingValues.get('flip_vertical') : (flips.find(c => c.id === 'flip_vertical') || {}).value) ? -1 : 1);
-    img.style.transform = `rotate(${Number(orient || 0)}deg) scale(${fh}, ${fv})`;
+    img.style.transform = transform;
   });
+  const previewImg = document.getElementById('drawerPreviewImage');
+  if (previewImg) previewImg.style.transform = transform;
 }
-function syncControlRowsFromModel() {
+function syncControlRowsFromModel(forceUpdateActive = false) {
   if (!currentControls) return;
   const allControls = (currentControls.layers || []).flatMap(l => l.controls || []);
   allControls.forEach(c => {
     const row = findControlRow(c.id);
     if (row && !dirtyControls.has(c.id)) row.classList.remove('dirty');
     const el = document.getElementById(`ctl_${currentControls.slot}_${c.id}`);
-    if (!el || dirtyControls.has(c.id) || el === document.activeElement) return;
+    if (!el || dirtyControls.has(c.id) || (!forceUpdateActive && el === document.activeElement)) return;
     if (el.type === 'checkbox') el.checked = Boolean(c.value);
     else if (el.tagName === 'SELECT' || el.tagName === 'INPUT') el.value = c.value ?? '';
     if (el.type === 'range') {
@@ -1236,9 +1502,19 @@ async function loadControls(keepTab, options = {}) {
     if (force) {
       dirtyControls.clear();
       pendingValues.clear();
+      pendingPreviewValues.clear();
+      previewFlushQueued = false;
+      clearPreviewDebounce();
+      baselineValues = snapshotControlValues(data);
+      previewCompareActive = false;
+      const compareBadge = document.getElementById('drawerPreviewCompareBadge');
+      if (compareBadge) compareBadge.hidden = true;
+      const compareButton = document.getElementById('drawerPreviewCompare');
+      if (compareButton) compareButton.classList.remove('active');
     }
     document.getElementById('drawerTitle').textContent = `${data.label || ('cam' + currentSlot)} — Settings`;
     document.getElementById('drawerSub').textContent = [data.model, data.by_path, data.device].filter(Boolean).join(' · ');
+    mountDrawerPreview(currentSlot, data);
     renderControls();
     if (!dirtyControls.size) setDrawerStatus('Saved', 'saved');
   } catch (e) {
@@ -1249,18 +1525,12 @@ async function loadControls(keepTab, options = {}) {
 async function applyControls() {
   if (!currentControls || currentSlot === null) return;
   const button = document.getElementById('applyControls');
+  await waitForPreviewIdle();
   if (!dirtyControls.size) {
     setDrawerStatus('Saved', 'saved');
     return;
   }
-  const allControls = (currentControls.layers || []).flatMap(l => l.controls || []);
-  const values = {};
-  [...dirtyControls].forEach(controlId => {
-    const c = allControls.find(item => item.id === controlId);
-    const el = document.getElementById(`ctl_${currentSlot}_${controlId}`);
-    if (c && el) values[controlId] = readControlValue(c, el);
-    else if (pendingValues.has(controlId)) values[controlId] = pendingValues.get(controlId);
-  });
+  const values = dirtyValueMap();
   if (!Object.keys(values).length) {
     dirtyControls.clear();
     pendingValues.clear();
@@ -1270,16 +1540,19 @@ async function applyControls() {
   button.disabled = true;
   setDrawerStatus('Applying…', '');
   try {
-    const res = await fetch(`/api/cameras/${currentSlot}/controls`, {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({values})
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Update failed');
-    if (data.controls) currentControls = data.controls;
+    const data = await postControlValues(Number(currentSlot), values);
+    if (data && data.controls) {
+      currentControls = data.controls;
+    } else if (currentControls) {
+      (currentControls.layers || []).forEach(layer => (layer.controls || []).forEach(c => {
+        if (Object.prototype.hasOwnProperty.call(values, c.id)) c.value = values[c.id];
+      }));
+    }
     dirtyControls.clear();
     pendingValues.clear();
+    pendingPreviewValues.clear();
+    clearPreviewDebounce();
+    baselineValues = snapshotControlValues(currentControls);
     syncControlRowsFromModel();
     setDrawerStatus('Saved', 'saved');
     const st = document.getElementById('controlStatus');
@@ -1300,6 +1573,96 @@ async function applyControl(c, el) {
   markControlDirty(c, el);
   await applyControls();
 }
+function setCompareVisual(active) {
+  previewCompareActive = Boolean(active);
+  const button = document.getElementById('drawerPreviewCompare');
+  if (button) button.classList.toggle('active', previewCompareActive);
+  const badge = document.getElementById('drawerPreviewCompareBadge');
+  if (badge) badge.hidden = !previewCompareActive;
+  updateOrientationPreview();
+}
+async function startPreviewCompare() {
+  if (!drawer.classList.contains('open') || currentSlot === null || !currentControls || previewCompareActive) return;
+  await waitForPreviewIdle();
+  previewCompareActive = true;
+  setCompareVisual(true);
+  const restore = Object.assign({}, baselineValues);
+  try {
+    await postControlValues(Number(currentSlot), restore);
+  } catch (e) {
+    setCompareVisual(false);
+    setDrawerStatus(e.message, 'error');
+  }
+}
+async function stopPreviewCompare() {
+  if (!previewCompareActive) return;
+  previewCompareActive = false;
+  clearPreviewDebounce();
+  pendingPreviewValues.clear();
+  setCompareVisual(false);
+  if (currentSlot === null) return;
+  const values = dirtyValueMap();
+  if (!Object.keys(values).length) return;
+  try {
+    await postControlValues(Number(currentSlot), values);
+  } catch (e) {
+    setDrawerStatus(e.message, 'error');
+  }
+}
+function revertPreviewBeacon() {
+  if (!dirtyControls.size || currentSlot === null || !Object.keys(baselineValues).length) return;
+  const url = `/api/cameras/${currentSlot}/controls`;
+  const payload = JSON.stringify({values: baselineValues});
+  try {
+    if (typeof navigator !== 'undefined' && navigator.sendBeacon) {
+      navigator.sendBeacon(url, new Blob([payload], {type: 'application/json'}));
+      return;
+    }
+  } catch (e) {}
+  try {
+    fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: payload, keepalive: true});
+  } catch (e) {}
+}
+const drawerPreviewImage = document.getElementById('drawerPreviewImage');
+if (drawerPreviewImage) {
+  drawerPreviewImage.addEventListener('error', () => {
+    if (!drawer.classList.contains('open') || currentSlot === null) return;
+    const slot = Number(currentSlot);
+    if (Number(previewStreamSlot) !== slot) return;
+    schedulePreviewRetry(slot);
+  });
+}
+const drawerPreviewFrame = document.getElementById('drawerPreviewFrame');
+const drawerCrosshairButton = document.getElementById('drawerPreviewCrosshair');
+function setDrawerCrosshair(active) {
+  if (drawerPreviewFrame) drawerPreviewFrame.classList.toggle('crosshair-on', Boolean(active));
+  if (drawerCrosshairButton) {
+    drawerCrosshairButton.classList.toggle('active', Boolean(active));
+    drawerCrosshairButton.setAttribute('aria-pressed', String(Boolean(active)));
+  }
+  try { localStorage.setItem('hilStudioDrawerCrosshair', active ? '1' : '0'); } catch (e) {}
+}
+if (drawerCrosshairButton) {
+  setDrawerCrosshair(localStorage.getItem('hilStudioDrawerCrosshair') === '1');
+  drawerCrosshairButton.addEventListener('click', () => {
+    setDrawerCrosshair(!(drawerPreviewFrame && drawerPreviewFrame.classList.contains('crosshair-on')));
+  });
+}
+const drawerCompareButton = document.getElementById('drawerPreviewCompare');
+if (drawerCompareButton) {
+  ['pointerdown', 'mousedown', 'touchstart'].forEach(type => {
+    drawerCompareButton.addEventListener(type, event => {
+      if (event && event.preventDefault) event.preventDefault();
+      startPreviewCompare();
+    });
+  });
+  ['pointerup', 'mouseup', 'mouseleave', 'touchend', 'touchcancel', 'pointercancel'].forEach(type => {
+    drawerCompareButton.addEventListener(type, () => { stopPreviewCompare(); });
+  });
+}
+window.addEventListener('beforeunload', revertPreviewBeacon);
+window.addEventListener('pagehide', revertPreviewBeacon);
+initDrawerCameraSelect();
 async function renderCalibrationTab() {
   const content = document.getElementById('layerContent');
   content.innerHTML = '<p class="status-note">Loading calibration presets…</p>';
