@@ -834,9 +834,12 @@ def write_device_control(device: str, control_id: str, value) -> None:
             specs.append(f"{af_alias}=0")
     specs.append(f"{alias}={ival}")
     if os.path.exists(device):
-        rc, out, err = _run_v4l2([device, f"--set-ctrl={','.join(specs)}"])
-        if rc != 0:
-            raise RuntimeError((err or out or "v4l2-ctl --set-ctrl failed").strip()[:200])
+        # UVC rejects AF-off + focus_absolute in one S_EXT_CTRLS ioctl, so run
+        # the same ordered batch as sequential v4l2-ctl writes: AF off first.
+        for spec in specs:
+            rc, out, err = _run_v4l2([device, f"--set-ctrl={spec}"])
+            if rc != 0:
+                raise RuntimeError((err or out or "v4l2-ctl --set-ctrl failed").strip()[:200])
         return
     if bridge_url():
         remote_bridge_request("POST", "/api/v4l2/set", {"device": device, "control": alias, "value": ival})
