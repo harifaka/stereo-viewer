@@ -836,9 +836,16 @@
         }
 
         function webcamCameraLabel(camera) {
-            const base = camera.label || camera.id || 'cam';
+            const technical = camera.label || camera.id || 'cam';
+            const base = camera.effective_name || camera.display_name || technical;
+            const badge = technical && technical !== base ? ` (${technical})` : '';
             const details = [camera.model, camera.by_path && camera.by_path !== 'none' ? camera.by_path : ''].filter(Boolean).join(' · ');
-            return details ? `${base} · ${details}` : base;
+            return details ? `${base}${badge} · ${details}` : `${base}${badge}`;
+        }
+
+        function webcamSelectedCameraName(select) {
+            const camera = webcamCameras.find(item => item.id === select.value);
+            return camera ? (camera.effective_name || camera.display_name || camera.label || camera.id) : (select.value || '');
         }
 
         function fillWebcamCameraLists(cameras) {
@@ -871,8 +878,8 @@
                 webcamConnectorStatus.textContent = translate('webcamConnectorReady', {
                     count: webcamCameras.length,
                     source: webcamConfig.source || webcamConfig.publicUrl || '',
-                    left: leftCamera.value || webcamConfig.left,
-                    right: rightCamera.value || webcamConfig.right
+                    left: webcamSelectedCameraName(leftCamera) || webcamConfig.left,
+                    right: webcamSelectedCameraName(rightCamera) || webcamConfig.right
                 });
             }
             if (webcamConnectorNote) {

@@ -155,10 +155,15 @@ def fetch_cameras(base_url: Optional[str] = None) -> Tuple[List[Dict[str, Any]],
                 label = str(cam.get("label") or f"cam{slot}")
                 if not valid_camera_name(label):
                     label = f"cam{slot}"
+                display_name = str(cam.get("display_name") or "").strip()
+                effective_name = str(cam.get("effective_name") or display_name or label).strip() or label
                 cameras.append({
                     "id": label,
                     "label": label,
                     "slot": slot,
+                    "display_name": display_name,
+                    "effective_name": effective_name,
+                    "alias_key": cam.get("alias_key") or cam.get("by_path") or label,
                     "model": cam.get("model") or _sysfs_model(cam.get("device")) or "USB V4L2 Camera",
                     "by_path": cam.get("by_path") or "none",
                     "usb_port": cam.get("usb_port") or "none",

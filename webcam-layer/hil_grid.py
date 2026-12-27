@@ -45,6 +45,8 @@ DEVICE_RE = re.compile(r"^/dev/video[0-9]+$")
 PRESET_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$")
 RESOLUTION_RE = re.compile(r"^(\d+)x(\d+)$")
 DEFAULT_RESOLUTION = "640x480"
+MAX_DISPLAY_NAME_LENGTH = 40
+_CTRL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]+")
 _FORMAT_BLOCK_RE = re.compile(r"^\s*\[\d+\]:\s*'([^']+)'")
 _SIZE_RE = re.compile(r"^\s*Size:\s*(?:Discrete|Stepwise)\s+(\d+)x(\d+)", re.I)
 _FPS_RE = re.compile(r"\(\s*(\d+(?:\.\d+)?)\s*fps\s*\)", re.I)
@@ -189,17 +191,20 @@ def _inventory_cache() -> tuple[dict, bytes, str]:
         with urllib.request.urlopen(req, timeout=4) as resp:
             raw = resp.read(4 * 1024 * 1024)
         data = _normalize_inventory(json.loads(raw.decode("utf-8")))
+        aliases = load_alias_table()
         enriched_cameras = []
         for cam in data.get("cameras") or []:
             modes = _normalize_modes(cam.get("modes") or cam.get("supported_modes") or [])
             if not modes:
                 modes, _error = read_device_formats(str(cam.get("device") or ""), cam.get("format"))
-            enriched_cameras.append(attach_mode_fields(cam, modes))
+            enriched_cameras.append(decorate_camera_alias(attach_mode_fields(cam, modes), aliases))
         data["cameras"] = enriched_cameras
         body = (json.dumps(data, indent=2) + "\n").encode("utf-8")
         return data, body, "upstream"
     except Exception:
         fallback = _probe_fallback_inventory()
+        aliases = load_alias_table()
+        fallback["cameras"] = [decorate_camera_alias(cam, aliases) for cam in fallback.get("cameras") or []]
         return fallback, (json.dumps(fallback, indent=2) + "\n").encode("utf-8"), "fallback"
 
 
@@ -273,6 +278,85 @@ def camera_state_key(cam: dict) -> str:
     if id_path and id_path != "none":
         return id_path
     return str(cam.get("device") or f"cam{cam.get('slot', 0)}")
+
+
+def clean_display_name(value) -> str:
+    text = _CTRL_CHARS_RE.sub(" ", str(value or ""))
+    text = re.sub(r"\s+", " ", text).strip()
+    return text[:MAX_DISPLAY_NAME_LENGTH].strip()
+
+
+def camera_alias_key(cam: dict) -> str:
+    by_path = str(cam.get("by_path") or "").strip()
+    if by_path and by_path.lower() not in ("none", "fallback", "unknown") and not by_path.lower().startswith("unknown"):
+        return by_path
+    slot = _cam_slot(cam)
+    label = str(cam.get("label") or "").strip()
+    if CAM_NAME_RE.match(label):
+        return label
+    return f"cam{slot}"
+
+
+def load_alias_table(state: dict | None = None) -> dict[str, str]:
+    state = state if state is not None else load_state()
+    aliases: dict[str, str] = {}
+    for key, value in (state.get("aliases") or {}).items():
+        name = clean_display_name(value)
+        if isinstance(key, str) and name:
+            aliases[key] = name
+    for key, record in (state.get("cameras") or {}).items():
+        if isinstance(record, dict) and record.get("display_name"):
+            name = clean_display_name(record.get("display_name"))
+            if name:
+                aliases[key] = name
+    return aliases
+
+
+def set_alias_entry(state: dict, key: str, name) -> str:
+    clean = clean_display_name(name)
+    aliases = state.setdefault("aliases", {})
+    if not isinstance(aliases, dict):
+        aliases = {}
+        state["aliases"] = aliases
+    camera_record = state.setdefault("cameras", {}).setdefault(key, {})
+    if not isinstance(camera_record, dict):
+        camera_record = {}
+        state["cameras"][key] = camera_record
+    if clean:
+        aliases[key] = clean
+        camera_record["display_name"] = clean
+    else:
+        aliases.pop(key, None)
+        camera_record["display_name"] = ""
+    return clean
+
+
+def decorate_camera_alias(cam: dict, aliases: dict[str, str]) -> dict:
+    result = dict(cam)
+    key = camera_alias_key(cam)
+    fallback = str(cam.get("label") or f"cam{_cam_slot(cam)}")
+    name = clean_display_name(aliases.get(key) or "")
+    result["display_name"] = name
+    result["effective_name"] = name or fallback
+    result["alias_key"] = key
+    return result
+
+
+def alias_entry(cam: dict, state: dict) -> dict:
+    key = camera_alias_key(cam)
+    aliases = load_alias_table(state)
+    name = clean_display_name(aliases.get(key) or "")
+    fallback = str(cam.get("label") or f"cam{_cam_slot(cam)}")
+    role = software_state(state, key).get("stereo_role", "unassigned")
+    return {
+        "key": key,
+        "slot": cam.get("slot"),
+        "label": fallback,
+        "by_path": cam.get("by_path") or "none",
+        "display_name": name,
+        "effective_name": name or fallback,
+        "stereo_role": role,
+    }
 
 
 def enrich_camera(cam: dict) -> dict:
@@ -831,11 +915,15 @@ def camera_controls(cam: dict, state: dict | None = None, camera_count: int = 1)
         controls = [_control_view(d, raw, key, state, access_error, cam=cam, camera_count=camera_count) for d in layer["controls"]]
         layers.append({"id": layer["id"], "key": layer["key"], "name": layer["name"], "controls": controls})
     modes = camera_modes(cam)
+    decorated = decorate_camera_alias(cam, load_alias_table(state))
     return {
         "modes": modes,
         "supported_modes": modes,
         "supported_resolutions": [mode["resolution"] for mode in modes],
         "resolutions": [mode["resolution"] for mode in modes],
+        "alias_key": decorated.get("alias_key"),
+        "display_name": decorated.get("display_name", ""),
+        "effective_name": decorated.get("effective_name"),
         "key": key, "slot": cam.get("slot"), "label": cam.get("label"),
         "model": cam.get("model") or "USB V4L2 Camera",
         "by_path": cam.get("by_path"), "usb_port": cam.get("usb_port"),
@@ -850,8 +938,9 @@ def calibration_export() -> dict:
     state = load_state()
     cameras = []
     inventory = inventory_cameras()
+    aliases = load_alias_table(state)
     for cam in inventory:
-        enriched = enrich_camera(cam)
+        enriched = decorate_camera_alias(enrich_camera(cam), aliases)
         ctrl = camera_controls(enriched, state, camera_count=len(inventory))
         key = camera_state_key(enriched)
         sw = software_state(state, key)
@@ -861,6 +950,9 @@ def calibration_export() -> dict:
             "supported_modes": enriched.get("supported_modes") or [],
             "supported_resolutions": enriched.get("supported_resolutions") or [],
             "resolutions": enriched.get("resolutions") or [],
+            "alias_key": enriched.get("alias_key") or camera_alias_key(enriched),
+            "display_name": enriched.get("display_name", ""),
+            "effective_name": enriched.get("effective_name") or enriched.get("label") or f"cam{_cam_slot(enriched)}",
             "key": key, "software": dict(sw),
             "accessible": ctrl["accessible"], "access_error": ctrl["access_error"],
             "hardware_control_count": ctrl["hardware_control_count"],
@@ -870,6 +962,7 @@ def calibration_export() -> dict:
     return {
         "version": 1, "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "backend_host": backend_host(), "cameras": cameras,
+        "aliases": load_alias_table(state),
         "presets": state.get("presets", {}),
         "stereo": _stereo_roles(cameras),
     }
@@ -891,6 +984,61 @@ def _resolve_camera_ref(ref) -> tuple[dict | None, str | None]:
     if cam is None:
         return None, f"Unknown camera: {ref}"
     return enrich_camera(cam), None
+
+
+def rename_camera(ref, name, state: dict | None = None) -> dict:
+    cam, err = _resolve_camera_ref(ref)
+    if err:
+        raise ValueError(err)
+    state = state if state is not None else load_state()
+    key = camera_alias_key(cam)
+    clean = set_alias_entry(state, key, name)
+    save_state(state)
+    entry = alias_entry(cam, state)
+    return {
+        "key": key,
+        "display_name": clean,
+        "effective_name": entry["effective_name"],
+        "camera": entry,
+        "aliases": load_alias_table(state),
+    }
+
+
+def swap_camera_aliases(source_ref, target_ref, swap_roles: bool = True, state: dict | None = None) -> dict:
+    src, err = _resolve_camera_ref(source_ref)
+    if err:
+        raise ValueError(err)
+    dst, err = _resolve_camera_ref(target_ref)
+    if err:
+        raise ValueError(err)
+    key_src = camera_alias_key(src)
+    key_dst = camera_alias_key(dst)
+    if key_src == key_dst:
+        raise ValueError("Choose two different cameras to swap names.")
+    state = state if state is not None else load_state()
+    aliases = load_alias_table(state)
+    src_name = aliases.get(key_src, "")
+    dst_name = aliases.get(key_dst, "")
+    set_alias_entry(state, key_src, dst_name)
+    set_alias_entry(state, key_dst, src_name)
+    if swap_roles:
+        sw_src = software_state(state, key_src)
+        sw_dst = software_state(state, key_dst)
+        role_src = sw_src.get("stereo_role", "unassigned")
+        role_dst = sw_dst.get("stereo_role", "unassigned")
+        sw_src["stereo_role"] = role_dst
+        sw_dst["stereo_role"] = role_src
+    save_state(state)
+    src_entry = alias_entry(src, state)
+    dst_entry = alias_entry(dst, state)
+    return {
+        "source": src_entry,
+        "target": dst_entry,
+        "from": src_entry,
+        "to": dst_entry,
+        "updated": [src_entry, dst_entry],
+        "aliases": load_alias_table(state),
+    }
 
 
 def _preset_key(name: str) -> str:
@@ -1108,7 +1256,8 @@ def inventory_structural_key(cameras: list[dict]) -> str:
 
 def render_card(cam: dict) -> str:
     slot = _cam_slot(cam)
-    label = _esc(cam.get("label") or f"cam{slot}")
+    technical = _esc(cam.get("label") or f"cam{slot}")
+    effective = _esc(cam.get("effective_name") or cam.get("display_name") or cam.get("label") or f"cam{slot}")
     model = _esc(cam.get("model") or "USB V4L2 Camera")
     stream_url = _esc(cam.get("stream_url") or f"/cam{slot}/stream")
     snapshot_url = _esc(f"/cam{slot}/snapshot")
@@ -1119,13 +1268,13 @@ def render_card(cam: dict) -> str:
     device = _esc(cam.get("device") or "none")
     port = _esc(cam.get("port") or "")
     key = _esc(card_structural_key(cam))
-    return f'''<article class="cam-card" data-slot="{slot}" data-label="{label}" data-card-key="{key}">
+    return f'''<article class="cam-card" data-slot="{slot}" data-label="{technical}" data-card-key="{key}">
   <header class="cam-head">
-    <div class="cam-title"><span class="live-dot" data-live-dot title="stream status"></span><span class="cam-label" data-label-slot="{slot}">{label}</span><span class="model" data-model-slot="{slot}">{model}</span></div>
+    <div class="cam-title"><span class="live-dot" data-live-dot title="stream status"></span><span class="cam-label" data-label-slot="{slot}">{effective}</span><span class="badge subtle" data-slot-badge-slot="{slot}">{technical}</span><span class="badge subtle" data-usb-badge-slot="{slot}">USB {usb_port}</span><span class="model" data-model-slot="{slot}">{model}</span></div>
     <span class="badge fmt" data-badge-slot="{slot}">{_badge(cam)}</span>
   </header>
   <div class="stream-wrap">
-    <img class="cam-stream" src="{stream_url}" alt="{label} live MJPEG stream" loading="eager" data-slot="{slot}">
+    <img class="cam-stream" src="{stream_url}" alt="{effective} live MJPEG stream" loading="eager" data-slot="{slot}">
     <div class="overlay" aria-hidden="true"><span class="ov-thirds"></span><span class="ov-cross"></span><span class="ov-horizon"></span></div>
     <div class="stream-hud"><span>LIVE</span><span class="actual-fps" data-fps-slot="{slot}">— fps</span><span class="state-text" data-state-slot="{slot}"></span></div>
   </div>
@@ -1134,8 +1283,9 @@ def render_card(cam: dict) -> str:
     <div><span class="k">device</span> <code data-device-slot="{slot}">{device}</code> · <span class="k">port</span> <code data-port-slot="{slot}">{port}</code> · <span class="k">ID_PATH</span> <code data-idpath-slot="{slot}">{id_path}</code></div>
   </div>
   <footer class="cam-actions">
-    <a class="btn" data-snapshot-slot="{slot}" href="{snapshot_url}" target="_blank" rel="noopener" download="{label}.jpg">Snapshot</a>
+    <a class="btn" data-snapshot-slot="{slot}" href="{snapshot_url}" target="_blank" rel="noopener" download="{technical}.jpg">Snapshot</a>
     <button class="btn" type="button" data-fullscreen="{slot}">Fullscreen</button>
+    <button class="btn" type="button" data-rename="{slot}">Rename</button>
     <button class="btn" type="button" data-retry="{slot}">Retry stream</button>
     <button class="btn primary" type="button" data-settings="{slot}">Settings & calibration</button>
     <a class="btn" data-ui-slot="{slot}" href="{ui_url}" target="_blank" rel="noopener">µStreamer UI</a>
@@ -1147,7 +1297,8 @@ def render_stereo_panel(cam: dict | None, slot: int, side: str) -> str:
     missing_key = f"stereo|{slot}|{side}|missing"
     if cam is None:
         return f'''<article class="stereo-panel missing" data-slot="{slot}" data-side="{side}" data-card-key="{_esc(missing_key)}"><header class="stereo-head"><span class="cam-label" data-stereo-label-slot="{slot}">cam{slot}</span><span class="badge" data-stereo-badge-slot="{slot}">{side} · not attached</span></header><div class="stereo-empty">No camera attached in slot cam{slot}.</div></article>'''
-    label = _esc(cam.get("label") or f"cam{slot}")
+    technical = _esc(cam.get("label") or f"cam{slot}")
+    effective = _esc(cam.get("effective_name") or cam.get("display_name") or cam.get("label") or f"cam{slot}")
     model = _esc(cam.get("model") or "USB V4L2 Camera")
     stream_url = _esc(cam.get("stream_url") or f"/cam{slot}/stream")
     ui_url = _esc(cam.get("ui_url") or f"/cam{slot}/")
@@ -1155,8 +1306,8 @@ def render_stereo_panel(cam: dict | None, slot: int, side: str) -> str:
     usb_port = _esc(cam.get("usb_port") or "none")
     key = _esc(f"stereo|{slot}|{side}|{card_structural_key(cam)}")
     return f'''<article class="stereo-panel" data-slot="{slot}" data-side="{side}" data-card-key="{key}">
-  <header class="stereo-head"><div class="cam-title"><span class="live-dot"></span><span class="cam-label" data-stereo-label-slot="{slot}">{label}</span><span class="model" data-stereo-model-slot="{slot}">{model}</span></div><span class="badge" data-stereo-badge-slot="{slot}">{side} · {_badge(cam)}</span></header>
-  <div class="stream-wrap stereo-wrap"><img class="stereo-stream" data-stream="{stream_url}" alt="{label} live stereo stream" loading="lazy"><div class="overlay" aria-hidden="true"><span class="ov-thirds"></span><span class="ov-cross"></span><span class="ov-horizon"></span></div></div>
+  <header class="stereo-head"><div class="cam-title"><span class="live-dot"></span><span class="cam-label" data-stereo-label-slot="{slot}">{effective}</span><span class="badge subtle" data-stereo-slot-badge-slot="{slot}">{technical}</span><span class="model" data-stereo-model-slot="{slot}">{model}</span></div><span class="badge" data-stereo-badge-slot="{slot}">{side} · {_badge(cam)}</span></header>
+  <div class="stream-wrap stereo-wrap"><img class="stereo-stream" data-stream="{stream_url}" alt="{effective} live stereo stream" loading="lazy"><div class="overlay" aria-hidden="true"><span class="ov-thirds"></span><span class="ov-cross"></span><span class="ov-horizon"></span></div></div>
   <div class="cam-meta"><div><span class="k">USB</span> <span class="chip" data-stereo-usb-slot="{slot}">{usb_port}</span> <span class="k">by-path</span> <span class="chip path" data-stereo-bypath-slot="{slot}">{by_path}</span></div></div>
   <footer class="cam-actions"><a class="btn" data-stereo-ui-slot="{slot}" href="{ui_url}" target="_blank" rel="noopener">µStreamer UI</a></footer>
 </article>'''
@@ -1209,6 +1360,7 @@ PAGE_TEMPLATE = '''<!doctype html>
   .cam-label { font-weight:700; letter-spacing:.02em; color:#fff; }
   .model { color:#b8d8fa; font-size:.78rem; }
   .badge { background:#142334; color:#bfdcff; border:1px solid #2a4562; border-radius:999px; padding:3px 8px; font-size:.72rem; white-space:nowrap; }
+  .badge.subtle { background:#0e141d; color:var(--muted); border-color:#253244; font-size:.68rem; padding:2px 7px; }
   .stream-wrap { position:relative; background:#000; aspect-ratio:4/3; display:flex; align-items:center; justify-content:center; overflow:hidden; }
   .stream-wrap img { width:100%; height:100%; object-fit:contain; display:block; transform:translateZ(0); }
   .stream-hud { position:absolute; left:8px; right:8px; bottom:8px; display:flex; align-items:center; justify-content:space-between; gap:8px; pointer-events:none; }
@@ -1236,8 +1388,14 @@ PAGE_TEMPLATE = '''<!doctype html>
   .drawer { position:fixed; top:0; right:0; bottom:0; width:min(560px, 100vw); background:#0d1219; border-left:1px solid var(--border); z-index:61; display:flex; flex-direction:column; transform:translateX(105%); transition:transform .18s ease; box-shadow:-24px 0 60px rgba(0,0,0,.45); }
   .drawer.open { transform:translateX(0); }
   .drawer-head { padding:14px 16px; border-bottom:1px solid var(--border); display:flex; align-items:flex-start; justify-content:space-between; gap:12px; }
+  .drawer-title-row { display:flex; align-items:center; flex-wrap:wrap; gap:7px; }
   .drawer-head h2 { margin:0; font-size:1rem; }
   .drawer-head .sub { color:var(--muted); font-size:.74rem; margin-top:4px; overflow-wrap:anywhere; }
+  .drawer-name-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:10px; padding-top:10px; border-top:1px solid var(--border); }
+  .drawer-name-row label { color:var(--muted); font-size:.72rem; }
+  .drawer-name-row input[type="text"], .drawer-name-row select { background:#0f141c; color:var(--text); border:1px solid var(--border); border-radius:8px; padding:6px 8px; font-size:.78rem; }
+  .drawer-name-row input[type="text"] { flex:1 1 190px; min-width:140px; }
+  .drawer-name-row select { max-width:170px; }
   .drawer-toolbar { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:10px 16px; border-bottom:1px solid var(--border); background:var(--panel); }
   .drawer-status { flex:1; min-width:120px; margin:0; color:var(--muted); font-size:.74rem; }
   .drawer-status.dirty { color:var(--amber); }
@@ -1313,7 +1471,7 @@ PAGE_TEMPLATE = '''<!doctype html>
 <div class="drawer-backdrop" id="drawerBackdrop"></div>
 <aside class="drawer" id="settingsDrawer" aria-label="Camera settings and calibration">
   <div class="drawer-head">
-    <div><h2 id="drawerTitle">Camera settings</h2><div class="sub" id="drawerSub">—</div></div>
+    <div><div class="drawer-title-row"><h2 id="drawerTitle">Camera settings</h2><span class="badge subtle" id="drawerSlotBadge">—</span><span class="badge subtle" id="drawerUsbBadge">—</span></div><div class="sub" id="drawerSub">—</div></div>
     <button class="btn" type="button" id="closeDrawer">Close</button>
   </div>
   <div class="drawer-toolbar">
@@ -1335,6 +1493,13 @@ PAGE_TEMPLATE = '''<!doctype html>
         <select id="drawerCameraSelect" aria-label="Preview camera"></select>
         <button class="btn" type="button" id="drawerPreviewCrosshair" aria-pressed="false">Crosshair</button>
         <button class="btn" type="button" id="drawerPreviewCompare">Hold to compare</button>
+      </div>
+      <div class="drawer-name-row">
+        <label for="cameraNameInput">Camera name</label>
+        <input id="cameraNameInput" type="text" maxlength="40" placeholder="cam0" autocomplete="off" spellcheck="false">
+        <label for="swapNameTarget">Swap name with…</label>
+        <select id="swapNameTarget" aria-label="Swap name with"></select>
+        <button class="btn" type="button" id="swapNameButton">Swap</button>
       </div>
     </div>
     <div class="layer-tabs" id="layerTabs"></div>
@@ -1376,6 +1541,8 @@ document.addEventListener('click', async event => {
     try { if (document.fullscreenElement === view) await document.exitFullscreen(); else await view.requestFullscreen(); } catch (e) {}
     return;
   }
+  const renameButton = event.target.closest('[data-rename]');
+  if (renameButton) { openDrawer(Number(renameButton.dataset.rename), { focusName: true }); return; }
   const settingsButton = event.target.closest('[data-settings]');
   if (settingsButton) { openDrawer(Number(settingsButton.dataset.settings)); return; }
   const retryButton = event.target.closest('[data-retry]');
@@ -1452,6 +1619,73 @@ function previewValue(controlId, fallback) {
 function findInventoryCamera(slot) {
   return currentInventoryCameras.find(item => Number(camSlot(item)) === Number(slot)) || null;
 }
+function effectiveCameraName(cam, slot) {
+  const fallback = String(cam?.label || `cam${slot}`);
+  const name = String(cam?.effective_name || cam?.display_name || '').trim();
+  return name || fallback;
+}
+function controlValuesOnly(values) {
+  const result = {};
+  Object.keys(values || {}).forEach(key => {
+    if (key !== 'display_name') result[key] = values[key];
+  });
+  return result;
+}
+function currentDisplayName() {
+  if (dirtyControls.has('display_name')) return String(pendingValues.get('display_name') || '').trim();
+  if (currentControls && currentControls.display_name !== undefined) return String(currentControls.display_name || '');
+  return String(findInventoryCamera(currentSlot)?.display_name || '');
+}
+function refreshDrawerIdentity() {
+  if (currentSlot === null) return;
+  const controls = currentControls || {};
+  const inventoryCam = findInventoryCamera(currentSlot) || {};
+  const technical = String(controls.label || inventoryCam.label || `cam${currentSlot}`);
+  const usbPort = String(controls.usb_port || inventoryCam.usb_port || 'none');
+  const effective = currentDisplayName() || technical;
+  const model = String(controls.model || inventoryCam.model || 'USB V4L2 Camera');
+  const title = document.getElementById('drawerTitle'); if (title) title.textContent = effective;
+  const slotBadge = document.getElementById('drawerSlotBadge'); if (slotBadge) slotBadge.textContent = technical;
+  const usbBadge = document.getElementById('drawerUsbBadge'); if (usbBadge) usbBadge.textContent = `USB ${usbPort}`;
+  const previewBadge = document.getElementById('drawerPreviewBadge'); if (previewBadge) previewBadge.textContent = `${effective} · ${model}`;
+  const sub = document.getElementById('drawerSub');
+  if (sub) sub.textContent = [technical, controls.model || inventoryCam.model, controls.by_path || inventoryCam.by_path, controls.device || inventoryCam.device].filter(Boolean).join(' · ');
+  const input = document.getElementById('cameraNameInput');
+  if (input) {
+    input.placeholder = technical;
+    if (!dirtyControls.has('display_name')) {
+      input.value = String(controls.display_name ?? inventoryCam.display_name ?? '');
+    }
+  }
+  const swapSelect = document.getElementById('swapNameTarget');
+  if (swapSelect) {
+    const previous = swapSelect.value;
+    const targets = currentInventoryCameras.filter(cam => Number(camSlot(cam)) !== Number(currentSlot));
+    swapSelect.replaceChildren();
+    targets.forEach(cam => {
+      const slot = Number(camSlot(cam));
+      const technicalName = String(cam.label || `cam${slot}`);
+      const eff = effectiveCameraName(cam, slot);
+      const option = document.createElement('option');
+      option.value = technicalName;
+      option.textContent = eff === technicalName ? eff : `${eff} (${technicalName})`;
+      swapSelect.appendChild(option);
+    });
+    if (targets.some(cam => String(cam.label || `cam${camSlot(cam)}`) === previous)) swapSelect.value = previous;
+    else if (targets.length) swapSelect.selectedIndex = 0;
+    swapSelect.disabled = !targets.length;
+  }
+  const swapButton = document.getElementById('swapNameButton');
+  if (swapButton) swapButton.disabled = !swapSelect || !swapSelect.options.length;
+}
+function markDisplayNameDirty() {
+  const input = document.getElementById('cameraNameInput');
+  if (!input) return;
+  dirtyControls.add('display_name');
+  pendingValues.set('display_name', input.value);
+  refreshDrawerIdentity();
+  setDrawerStatus('Unsaved changes', 'dirty');
+}
 function schedulePreviewRetry(slot) {
   if (previewRetryTimer) return;
   previewRetryTimer = setTimeout(() => {
@@ -1464,22 +1698,23 @@ function schedulePreviewRetry(slot) {
 function mountDrawerPreview(slot, controls = null) {
   const targetSlot = Number(slot);
   const img = document.getElementById('drawerPreviewImage');
-  const badge = document.getElementById('drawerPreviewBadge');
   const select = document.getElementById('drawerCameraSelect');
   const camera = controls || findInventoryCamera(targetSlot);
-  const label = (controls && controls.label) || camera?.label || `cam${targetSlot}`;
+  const effective = effectiveCameraName(camera, targetSlot);
   const model = (controls && controls.model) || camera?.model || 'USB V4L2 Camera';
-  if (badge) badge.textContent = `${label} · ${model}`;
+  const badge = document.getElementById('drawerPreviewBadge');
+  if (badge) badge.textContent = `${effective} · ${model}`;
   if (select && Number(select.value) !== targetSlot) select.value = String(targetSlot);
   if (!img) return;
   if (Number(previewStreamSlot) !== targetSlot || !img.getAttribute('src')) {
     clearPreviewRetry();
     previewStreamSlot = targetSlot;
     img.hidden = false;
-    img.alt = `${label} live preview`;
+    img.alt = `${effective} live preview`;
     img.src = `/cam${targetSlot}/stream`;
   }
   if (currentControls && Number(currentControls.slot) === targetSlot) updateOrientationPreview();
+  refreshDrawerIdentity();
 }
 function detachDrawerPreview() {
   clearPreviewRetry();
@@ -1506,9 +1741,11 @@ function initDrawerCameraSelect() {
   select.replaceChildren();
   cameras.forEach(camera => {
     const slot = Number(camSlot(camera));
+    const technical = String(camera.label || `cam${slot}`);
+    const effective = effectiveCameraName(camera, slot);
     const option = document.createElement('option');
     option.value = String(slot);
-    option.textContent = camera.label || `cam${slot}`;
+    option.textContent = effective === technical ? effective : `${effective} (${technical})`;
     select.appendChild(option);
   });
   if (currentSlot !== null) select.value = String(currentSlot);
@@ -1537,11 +1774,83 @@ async function postControlValues(slot, values) {
   const res = await fetch(`/api/cameras/${slot}/controls`, {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({values})
+    body: JSON.stringify({values: controlValuesOnly(values)})
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || 'Update failed');
   return data;
+}
+async function postAliasAction(payload) {
+  const res = await fetch('/api/cameras/aliases', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(payload)
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Alias update failed');
+  return data;
+}
+function applyAliasEntries(updated) {
+  (Array.isArray(updated) ? updated : []).forEach(entry => {
+    if (!entry || entry.slot === undefined || entry.slot === null) return;
+    const slot = Number(entry.slot);
+    const camera = findInventoryCamera(slot);
+    if (camera) {
+      camera.display_name = entry.display_name || '';
+      camera.effective_name = entry.effective_name || entry.display_name || entry.label || camera.label;
+      if (entry.key) camera.alias_key = entry.key;
+    }
+    if (currentControls && currentSlot !== null && Number(currentSlot) === slot) {
+      currentControls.display_name = entry.display_name || '';
+      currentControls.effective_name = entry.effective_name || currentControls.label || `cam${slot}`;
+      if (entry.key) currentControls.alias_key = entry.key;
+      (currentControls.layers || []).forEach(layer => (layer.controls || []).forEach(control => {
+        if (control.id === 'stereo_role' && entry.stereo_role !== undefined) control.value = entry.stereo_role;
+      }));
+    }
+  });
+  document.querySelectorAll('#gridView .cam-card[data-slot]').forEach(card => {
+    const slot = Number(card.dataset.slot);
+    const camera = findInventoryCamera(slot);
+    if (camera) patchCardElement(card, camera);
+  });
+  patchStereoText(currentInventoryCameras);
+}
+async function swapNamesWithSelected() {
+  if (currentSlot === null) return;
+  const select = document.getElementById('swapNameTarget');
+  const target = select ? select.value : '';
+  if (!target) return;
+  const button = document.getElementById('swapNameButton');
+  if (button) button.disabled = true;
+  try {
+    const data = await postAliasAction({action: 'swap', from: currentSlot, to: target, swap_roles: true});
+    dirtyControls.delete('display_name');
+    pendingValues.delete('display_name');
+    const updated = Array.isArray(data.updated) ? data.updated : [data.from, data.to].filter(Boolean);
+    applyAliasEntries(updated);
+    const currentEntry = updated.find(entry => entry && Number(entry.slot) === Number(currentSlot)) || null;
+    if (currentEntry) {
+      const nextBaseline = Object.assign({}, baselineValues);
+      nextBaseline.display_name = currentEntry.display_name || '';
+      if (Object.prototype.hasOwnProperty.call(nextBaseline, 'stereo_role') && currentEntry.stereo_role !== undefined) {
+        nextBaseline.stereo_role = currentEntry.stereo_role;
+      }
+      baselineValues = Object.freeze(nextBaseline);
+      if (currentControls) {
+        currentControls.display_name = currentEntry.display_name || '';
+        currentControls.effective_name = currentEntry.effective_name || currentControls.label || `cam${currentSlot}`;
+      }
+    }
+    syncControlRowsFromModel();
+    refreshDrawerIdentity();
+    setDrawerStatus(dirtyControls.size ? 'Unsaved changes' : 'Saved', dirtyControls.size ? 'dirty' : 'saved');
+  } catch (e) {
+    setDrawerStatus(e.message, 'error');
+  } finally {
+    if (button) button.disabled = false;
+    refreshDrawerIdentity();
+  }
 }
 function resolutionRestartRequested(data, values) {
   if (!values || !Object.prototype.hasOwnProperty.call(values, 'resolution')) return false;
@@ -1636,6 +1945,7 @@ function dirtyValueMap() {
   const values = {};
   const allControls = (currentControls?.layers || []).flatMap(layer => layer.controls || []);
   [...dirtyControls].forEach(controlId => {
+    if (controlId === 'display_name') return;
     const c = allControls.find(item => item.id === controlId);
     const el = document.getElementById(`ctl_${currentSlot}_${controlId}`);
     if (c && el) values[controlId] = readControlValue(c, el);
@@ -1653,24 +1963,33 @@ async function revertActiveEdits() {
   clearPreviewDebounce();
   if (!dirtyControls.size) return true;
   const slot = Number(currentSlot);
-  const restore = Object.assign({}, baselineValues);
-  if (!Object.keys(restore).length) {
+  const restore = controlValuesOnly(baselineValues);
+  const nameDirty = dirtyControls.has('display_name');
+  if (!Object.keys(restore).length && !nameDirty) {
     dirtyControls.clear();
     pendingValues.clear();
     return true;
   }
   setDrawerStatus('Reverting…', '');
   try {
-    const data = await postControlValues(slot, restore);
-    if (resolutionRestartRequested(data, restore)) {
-      reconnectPreviewAfterResolution(slot, restore.resolution);
+    if (Object.keys(restore).length) {
+      const data = await postControlValues(slot, restore);
+      if (resolutionRestartRequested(data, restore)) {
+        reconnectPreviewAfterResolution(slot, restore.resolution);
+      }
+      if (data && data.controls) {
+        currentControls = data.controls;
+      } else if (currentControls) {
+        (currentControls.layers || []).forEach(layer => (layer.controls || []).forEach(c => {
+          if (Object.prototype.hasOwnProperty.call(restore, c.id)) c.value = restore[c.id];
+        }));
+      }
     }
-    if (data && data.controls) {
-      currentControls = data.controls;
-    } else if (currentControls) {
-      (currentControls.layers || []).forEach(layer => (layer.controls || []).forEach(c => {
-        if (Object.prototype.hasOwnProperty.call(restore, c.id)) c.value = restore[c.id];
-      }));
+    if (nameDirty) {
+      const baselineName = String(baselineValues.display_name || '');
+      if (currentControls) currentControls.display_name = baselineName;
+      const input = document.getElementById('cameraNameInput');
+      if (input) input.value = baselineName;
     }
     dirtyControls.clear();
     pendingValues.clear();
@@ -1680,6 +1999,7 @@ async function revertActiveEdits() {
     const compareButton = document.getElementById('drawerPreviewCompare');
     if (compareButton) compareButton.classList.remove('active');
     syncControlRowsFromModel(true);
+    refreshDrawerIdentity();
     setDrawerStatus('Saved', 'saved');
     return true;
   } catch (e) {
@@ -1687,15 +2007,22 @@ async function revertActiveEdits() {
     return false;
   }
 }
-async function openDrawer(slot) {
+async function openDrawer(slot, options = {}) {
   const targetSlot = Number(slot);
   const wasOpen = drawer.classList.contains('open');
-  if (wasOpen && currentSlot !== null && Number(currentSlot) === targetSlot) return;
+  if (wasOpen && currentSlot !== null && Number(currentSlot) === targetSlot) {
+    if (options.focusName) {
+      const input = document.getElementById('cameraNameInput');
+      if (input) { try { input.focus(); input.select(); } catch (e) {} }
+    }
+    return;
+  }
   if (wasOpen && currentSlot !== null && Number(currentSlot) !== targetSlot && dirtyControls.size) {
     const ok = await revertActiveEdits();
     if (!ok) return;
   }
   currentSlot = targetSlot;
+  currentControls = null;
   activeLayer = 1;
   resetDrawerEditState();
   baselineValues = Object.freeze({});
@@ -1708,6 +2035,10 @@ async function openDrawer(slot) {
   const select = document.getElementById('drawerCameraSelect');
   if (select) select.value = String(targetSlot);
   await loadControls(false, { force: true });
+  if (options.focusName) {
+    const input = document.getElementById('cameraNameInput');
+    if (input) { try { input.focus(); input.select(); } catch (e) {} }
+  }
 }
 async function closeDrawer() {
   if (!drawer.classList.contains('open')) return;
@@ -1864,17 +2195,18 @@ async function loadControls(keepTab, options = {}) {
       pendingPreviewValues.clear();
       previewFlushQueued = false;
       clearPreviewDebounce();
-      baselineValues = snapshotControlValues(data);
+      baselineValues = Object.freeze({...snapshotControlValues(data), display_name: data.display_name || ''});
       previewCompareActive = false;
       const compareBadge = document.getElementById('drawerPreviewCompareBadge');
       if (compareBadge) compareBadge.hidden = true;
       const compareButton = document.getElementById('drawerPreviewCompare');
       if (compareButton) compareButton.classList.remove('active');
+      const nameInput = document.getElementById('cameraNameInput');
+      if (nameInput) nameInput.value = String(data.display_name || '');
     }
-    document.getElementById('drawerTitle').textContent = `${data.label || ('cam' + currentSlot)} — Settings`;
-    document.getElementById('drawerSub').textContent = [data.model, data.by_path, data.device].filter(Boolean).join(' · ');
     mountDrawerPreview(currentSlot, data);
     renderControls();
+    refreshDrawerIdentity();
     if (!dirtyControls.size) setDrawerStatus('Saved', 'saved');
   } catch (e) {
     setDrawerStatus(e.message, 'error');
@@ -1890,7 +2222,8 @@ async function applyControls() {
     return;
   }
   const values = dirtyValueMap();
-  if (!Object.keys(values).length) {
+  const nameDirty = dirtyControls.has('display_name');
+  if (!Object.keys(values).length && !nameDirty) {
     dirtyControls.clear();
     pendingValues.clear();
     setDrawerStatus('Saved', 'saved');
@@ -1899,26 +2232,53 @@ async function applyControls() {
   button.disabled = true;
   setDrawerStatus('Applying…', '');
   try {
-    const data = await postControlValues(Number(currentSlot), values);
-    if (resolutionRestartRequested(data, values)) {
-      reconnectPreviewAfterResolution(Number(currentSlot), values.resolution);
+    let data = null;
+    if (Object.keys(values).length) {
+      data = await postControlValues(Number(currentSlot), values);
+      if (resolutionRestartRequested(data, values)) {
+        reconnectPreviewAfterResolution(Number(currentSlot), values.resolution);
+      }
+      if (data && data.controls) {
+        currentControls = data.controls;
+      } else if (currentControls) {
+        (currentControls.layers || []).forEach(layer => (layer.controls || []).forEach(c => {
+          if (Object.prototype.hasOwnProperty.call(values, c.id)) c.value = values[c.id];
+        }));
+      }
     }
-    if (data && data.controls) {
-      currentControls = data.controls;
-    } else if (currentControls) {
-      (currentControls.layers || []).forEach(layer => (layer.controls || []).forEach(c => {
-        if (Object.prototype.hasOwnProperty.call(values, c.id)) c.value = values[c.id];
-      }));
+    if (nameDirty) {
+      const input = document.getElementById('cameraNameInput');
+      const rawName = input ? input.value : String(pendingValues.get('display_name') || '');
+      const aliasData = await postAliasAction({action: 'rename', camera: Number(currentSlot), name: rawName});
+      const entry = aliasData.camera || {
+        slot: Number(currentSlot),
+        label: currentControls?.label || `cam${currentSlot}`,
+        display_name: aliasData.display_name || '',
+        effective_name: aliasData.effective_name || aliasData.display_name || currentControls?.label || `cam${currentSlot}`,
+        key: aliasData.key || currentControls?.alias_key,
+      };
+      applyAliasEntries([entry]);
+      dirtyControls.delete('display_name');
+      pendingValues.delete('display_name');
+      if (input) input.value = String(aliasData.display_name || '');
+      if (currentControls) {
+        currentControls.display_name = String(aliasData.display_name || '');
+        currentControls.effective_name = String(aliasData.effective_name || currentControls.label || `cam${currentSlot}`);
+      }
     }
     dirtyControls.clear();
     pendingValues.clear();
     pendingPreviewValues.clear();
     clearPreviewDebounce();
-    baselineValues = snapshotControlValues(currentControls);
+    baselineValues = Object.freeze({
+      ...snapshotControlValues(currentControls),
+      display_name: String(currentControls?.display_name || ''),
+    });
     syncControlRowsFromModel();
+    refreshDrawerIdentity();
     setDrawerStatus('Saved', 'saved');
     const st = document.getElementById('controlStatus');
-    if (st) { st.className = 'status-note ok'; st.textContent = `Applied ${Object.keys(values).length} control change(s).`; }
+    if (st) { st.className = 'status-note ok'; st.textContent = `Applied ${Object.keys(values).length + (nameDirty ? 1 : 0)} change(s).`; }
     if (lastFocusedControl && lastFocusedControl.isConnected && drawer.classList.contains('open')) {
       try { lastFocusedControl.focus({preventScroll: true}); } catch (e) { try { lastFocusedControl.focus(); } catch (_) {} }
     }
@@ -1978,9 +2338,11 @@ async function stopPreviewCompare() {
   }
 }
 function revertPreviewBeacon() {
-  if (!dirtyControls.size || currentSlot === null || !Object.keys(baselineValues).length) return;
+  if (!dirtyControls.size || currentSlot === null) return;
+  const restore = controlValuesOnly(baselineValues);
+  if (!Object.keys(restore).length) return;
   const url = `/api/cameras/${currentSlot}/controls`;
-  const payload = JSON.stringify({values: baselineValues});
+  const payload = JSON.stringify({values: restore});
   try {
     if (typeof navigator !== 'undefined' && navigator.sendBeacon) {
       navigator.sendBeacon(url, new Blob([payload], {type: 'application/json'}));
@@ -2030,6 +2392,15 @@ if (drawerCompareButton) {
 }
 window.addEventListener('beforeunload', revertPreviewBeacon);
 window.addEventListener('pagehide', revertPreviewBeacon);
+const cameraNameInputElement = document.getElementById('cameraNameInput');
+if (cameraNameInputElement) {
+  cameraNameInputElement.addEventListener('input', markDisplayNameDirty);
+  cameraNameInputElement.addEventListener('change', markDisplayNameDirty);
+}
+const swapNameButtonElement = document.getElementById('swapNameButton');
+if (swapNameButtonElement) {
+  swapNameButtonElement.addEventListener('click', () => { swapNamesWithSelected(); });
+}
 initDrawerCameraSelect();
 async function renderCalibrationTab() {
   const content = document.getElementById('layerContent');
@@ -2123,7 +2494,9 @@ function setAttr(root, selector, name, value) {
 }
 function buildCardElement(cam) {
   const slot = camSlot(cam);
-  const label = cam.label || `cam${slot}`;
+  const label = String(cam.label || `cam${slot}`);
+  const effective = effectiveCameraName(cam, slot);
+  const usbPort = String(cam.usb_port || 'none');
   const card = document.createElement('article');
   card.className = 'cam-card';
   card.dataset.slot = String(slot);
@@ -2133,14 +2506,16 @@ function buildCardElement(cam) {
   const header = document.createElement('header'); header.className = 'cam-head';
   const title = document.createElement('div'); title.className = 'cam-title';
   const dot = document.createElement('span'); dot.className = 'live-dot'; dot.dataset.liveDot = ''; dot.title = 'stream status';
-  const camLabel = document.createElement('span'); camLabel.className = 'cam-label'; camLabel.dataset.labelSlot = String(slot); camLabel.textContent = label;
+  const camLabel = document.createElement('span'); camLabel.className = 'cam-label'; camLabel.dataset.labelSlot = String(slot); camLabel.textContent = effective;
+  const slotBadge = document.createElement('span'); slotBadge.className = 'badge subtle'; slotBadge.dataset.slotBadgeSlot = String(slot); slotBadge.textContent = label;
+  const usbBadge = document.createElement('span'); usbBadge.className = 'badge subtle'; usbBadge.dataset.usbBadgeSlot = String(slot); usbBadge.textContent = `USB ${usbPort}`;
   const model = document.createElement('span'); model.className = 'model'; model.dataset.modelSlot = String(slot); model.textContent = cam.model || 'USB V4L2 Camera';
-  title.append(dot, camLabel, model);
+  title.append(dot, camLabel, slotBadge, usbBadge, model);
   const badge = document.createElement('span'); badge.className = 'badge fmt'; badge.dataset.badgeSlot = String(slot); badge.textContent = badgeText(cam);
   header.append(title, badge);
 
   const streamWrap = document.createElement('div'); streamWrap.className = 'stream-wrap';
-  const img = document.createElement('img'); img.className = 'cam-stream'; img.src = streamUrlFor(cam); img.alt = `${label} live MJPEG stream`; img.loading = 'eager'; img.dataset.slot = String(slot);
+  const img = document.createElement('img'); img.className = 'cam-stream'; img.src = streamUrlFor(cam); img.alt = `${effective} live MJPEG stream`; img.loading = 'eager'; img.dataset.slot = String(slot);
   img.addEventListener('error', () => scheduleStreamRetry(cam, img));
   img.dataset.retryBound = '1';
   const overlay = document.createElement('div'); overlay.className = 'overlay'; overlay.setAttribute('aria-hidden', 'true');
@@ -2178,23 +2553,28 @@ function buildCardElement(cam) {
   const footer = document.createElement('footer'); footer.className = 'cam-actions';
   const snapshot = document.createElement('a'); snapshot.className = 'btn'; snapshot.dataset.snapshotSlot = String(slot); snapshot.href = `/cam${slot}/snapshot`; snapshot.target = '_blank'; snapshot.rel = 'noopener'; snapshot.download = `${label}.jpg`; snapshot.textContent = 'Snapshot';
   const fullscreen = document.createElement('button'); fullscreen.className = 'btn'; fullscreen.type = 'button'; fullscreen.dataset.fullscreen = String(slot); fullscreen.textContent = 'Fullscreen';
+  const rename = document.createElement('button'); rename.className = 'btn'; rename.type = 'button'; rename.dataset.rename = String(slot); rename.textContent = 'Rename';
   const retry = document.createElement('button'); retry.className = 'btn'; retry.type = 'button'; retry.dataset.retry = String(slot); retry.textContent = 'Retry stream';
   const settings = document.createElement('button'); settings.className = 'btn primary'; settings.type = 'button'; settings.dataset.settings = String(slot); settings.textContent = 'Settings & calibration';
   const ui = document.createElement('a'); ui.className = 'btn'; ui.dataset.uiSlot = String(slot); ui.href = cam.ui_url || `/cam${slot}/`; ui.target = '_blank'; ui.rel = 'noopener'; ui.textContent = 'µStreamer UI';
-  footer.append(snapshot, fullscreen, retry, settings, ui);
+  footer.append(snapshot, fullscreen, rename, retry, settings, ui);
 
   card.append(header, streamWrap, meta, footer);
   return card;
 }
 function patchCardElement(card, cam) {
   const slot = camSlot(cam);
-  const label = cam.label || `cam${slot}`;
+  const label = String(cam.label || `cam${slot}`);
+  const effective = effectiveCameraName(cam, slot);
+  const usbPort = String(cam.usb_port || 'none');
   card.dataset.slot = String(slot);
   card.dataset.label = label;
-  setText(card, `[data-label-slot="${slot}"]`, label);
+  setText(card, `[data-label-slot="${slot}"]`, effective);
+  setText(card, `[data-slot-badge-slot="${slot}"]`, label);
+  setText(card, `[data-usb-badge-slot="${slot}"]`, `USB ${usbPort}`);
   setText(card, `[data-model-slot="${slot}"]`, cam.model || 'USB V4L2 Camera');
   setText(card, `[data-badge-slot="${slot}"]`, badgeText(cam));
-  setText(card, `[data-usb-slot="${slot}"]`, cam.usb_port || 'none');
+  setText(card, `[data-usb-slot="${slot}"]`, usbPort);
   const byPath = cam.by_path || 'none';
   setText(card, `[data-bypath-slot="${slot}"]`, byPath);
   setAttr(card, `[data-bypath-slot="${slot}"]`, 'title', byPath);
@@ -2202,7 +2582,7 @@ function patchCardElement(card, cam) {
   setText(card, `[data-port-slot="${slot}"]`, String(cam.port ?? ''));
   setText(card, `[data-idpath-slot="${slot}"]`, cam.id_path || 'none');
   const img = card.querySelector('img.cam-stream');
-  if (img && img.alt !== `${label} live MJPEG stream`) img.alt = `${label} live MJPEG stream`;
+  if (img && img.alt !== `${effective} live MJPEG stream`) img.alt = `${effective} live MJPEG stream`;
   const snapshot = card.querySelector(`[data-snapshot-slot="${slot}"]`);
   if (snapshot) { snapshot.href = `/cam${slot}/snapshot`; snapshot.download = `${label}.jpg`; }
   const ui = card.querySelector(`[data-ui-slot="${slot}"]`);
@@ -2259,10 +2639,13 @@ function patchStereoText(cameras) {
       return;
     }
     const key = `stereo|${slot}|${side}|${cardStructuralKey(cam)}`;
+    const technical = String(cam.label || `cam${slot}`);
+    const effective = effectiveCameraName(cam, slot);
     if (panel.dataset.cardKey !== key) {
       panel.dataset.cardKey = key;
       panel.classList.remove('missing');
-      setText(panel, `[data-stereo-label-slot="${slot}"]`, cam.label || `cam${slot}`);
+      setText(panel, `[data-stereo-label-slot="${slot}"]`, effective);
+      setText(panel, `[data-stereo-slot-badge-slot="${slot}"]`, technical);
       setText(panel, `[data-stereo-model-slot="${slot}"]`, cam.model || 'USB V4L2 Camera');
       setText(panel, `[data-stereo-badge-slot="${slot}"]`, `${side} · ${badgeText(cam)}`);
       setText(panel, `[data-stereo-usb-slot="${slot}"]`, cam.usb_port || 'none');
@@ -2272,12 +2655,13 @@ function patchStereoText(cameras) {
         const nextSrc = streamUrlFor(cam);
         if (img.dataset.stream !== nextSrc) img.dataset.stream = nextSrc;
         if (lastMode === 'stereo' && img.getAttribute('src') !== nextSrc) img.setAttribute('src', nextSrc);
-        img.alt = `${cam.label || `cam${slot}`} live stereo stream`;
+        img.alt = `${effective} live stereo stream`;
       }
       const ui = panel.querySelector(`[data-stereo-ui-slot="${slot}"]`);
       if (ui) ui.href = cam.ui_url || `/cam${slot}/`;
     } else {
-      setText(panel, `[data-stereo-label-slot="${slot}"]`, cam.label || `cam${slot}`);
+      setText(panel, `[data-stereo-label-slot="${slot}"]`, effective);
+      setText(panel, `[data-stereo-slot-badge-slot="${slot}"]`, technical);
       setText(panel, `[data-stereo-model-slot="${slot}"]`, cam.model || 'USB V4L2 Camera');
       setText(panel, `[data-stereo-badge-slot="${slot}"]`, `${side} · ${badgeText(cam)}`);
       setText(panel, `[data-stereo-usb-slot="${slot}"]`, cam.usb_port || 'none');
@@ -2368,8 +2752,8 @@ def render_page(inventory: dict, default_mode: str = "grid") -> str:
             .replace("__FPS__", _esc(inventory.get("fps") or 0))
             .replace("__UPDATED__", _esc(inventory.get("updated_at") or "—"))
             .replace("__MODE__", json.dumps("stereo" if default_mode == "stereo" else "grid"))
-            .replace("__SIG__", json.dumps(initial_sig).replace("</", "<\\/"))
-            .replace("__CAMERAS__", json.dumps(raw_cameras, sort_keys=True).replace("</", "<\\/")))
+            .replace("__SIG__", json.dumps(initial_sig).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026"))
+            .replace("__CAMERAS__", json.dumps(raw_cameras, sort_keys=True).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")))
 
 
 # ---------------------------------------------------------------------------
@@ -2510,6 +2894,57 @@ class Handler(BaseHTTPRequestHandler):
             body = self._read_json_body(); ref = body.get("camera")
             try:
                 self._json(200, {"ok": True, **reset_camera_hardware(ref)}); return
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)}); return
+            except Exception as exc:
+                self._json(422, {"error": str(exc)}); return
+        if path in ("/api/cameras/aliases", "/api/calibration/aliases"):
+            if method == "GET":
+                self._json(200, {"ok": True, "aliases": load_alias_table()}, head=head); return
+            if method == "POST":
+                body = self._read_json_body()
+                action = str(body.get("action") or "").strip().lower()
+                try:
+                    if action in ("rename", "set_name", "name"):
+                        ref = body.get("camera", body.get("slot", body.get("ref", body.get("from"))))
+                        result = rename_camera(ref, body.get("name", body.get("display_name", "")))
+                    elif action == "swap":
+                        src = body.get("from", body.get("source", body.get("a", body.get("camera"))))
+                        dst = body.get("to", body.get("target", body.get("with", body.get("b", body.get("other")))))
+                        swap_roles = body.get("swap_roles", body.get("roles", True))
+                        if isinstance(swap_roles, str):
+                            swap_roles = swap_roles.lower() not in ("0", "false", "no", "off")
+                        result = swap_camera_aliases(src, dst, bool(swap_roles))
+                    else:
+                        raise ValueError("action must be rename or swap")
+                    self._json(200, {"ok": True, **result}); return
+                except ValueError as exc:
+                    self._json(400, {"error": str(exc)}); return
+                except Exception as exc:
+                    self._json(422, {"error": str(exc)}); return
+            self._json(405, {"error": "Method not allowed"}); return
+        m_name = re.match(r"^/api/cameras/([^/]+)/name$", path)
+        if m_name and method == "POST":
+            body = self._read_json_body()
+            ref = urllib.parse.unquote(m_name.group(1))
+            try:
+                result = rename_camera(ref, body.get("name", body.get("display_name", "")))
+                self._json(200, {"ok": True, **result}); return
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)}); return
+            except Exception as exc:
+                self._json(422, {"error": str(exc)}); return
+        m_swap = re.match(r"^/api/cameras/([^/]+)/swap$", path)
+        if m_swap and method == "POST":
+            body = self._read_json_body()
+            ref = urllib.parse.unquote(m_swap.group(1))
+            target = body.get("with", body.get("to", body.get("target", body.get("other"))))
+            swap_roles = body.get("swap_roles", body.get("roles", True))
+            if isinstance(swap_roles, str):
+                swap_roles = swap_roles.lower() not in ("0", "false", "no", "off")
+            try:
+                result = swap_camera_aliases(ref, target, bool(swap_roles))
+                self._json(200, {"ok": True, **result}); return
             except ValueError as exc:
                 self._json(400, {"error": str(exc)}); return
             except Exception as exc:

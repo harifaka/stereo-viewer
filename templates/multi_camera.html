@@ -20,6 +20,8 @@
         .camera-card[data-active="false"] { opacity: .65; }
         .camera-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 46px; padding: 0 14px; border-bottom: 1px solid var(--line); }
         .camera-head h2 { margin: 0; overflow: hidden; font-size: 13px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+        .camera-id-badge { flex: none; padding: 2px 7px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); background: var(--panel-sunken); font-size: 10px; font-weight: 650; letter-spacing: .3px; white-space: nowrap; }
+        .camera-id-badge[hidden] { display: none; }
         .camera-state { flex: none; max-width: 60%; padding: 3px 9px; overflow: hidden; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: 10px; font-weight: 650; letter-spacing: .5px; text-overflow: ellipsis; text-transform: uppercase; white-space: nowrap; }
         .camera-card[data-live="true"] .camera-state { border-color: #c7f36b55; color: var(--accent); background: var(--accent-soft); }
         .feed { position: relative; display: grid; min-height: 0; flex: 1; place-items: center; overflow: hidden; background-color: #0d100e; background-image: radial-gradient(#ffffff0a 1px, transparent 1px); background-size: 18px 18px; }
@@ -469,7 +471,7 @@
             const card = document.createElement('article');
             card.className = 'camera-card';
             card.innerHTML = `
-                <div class="camera-head"><h2></h2><span class="camera-state"></span></div>
+                <div class="camera-head"><h2></h2><span class="camera-id-badge" hidden></span><span class="camera-state"></span></div>
                 <div class="feed">
                     <img alt="" hidden>
                     <video autoplay muted playsinline hidden></video>
@@ -479,6 +481,7 @@
             const item = {
                 card,
                 title: card.querySelector('h2'),
+                idBadge: card.querySelector('.camera-id-badge'),
                 state: card.querySelector('.camera-state'),
                 image: card.querySelector('img'),
                 video: card.querySelector('video'),
@@ -552,12 +555,18 @@
         function applyCameraCard(camera, browserIndexes, preserveLive = false) {
             const item = cameraCards.get(camera.slot);
             if (!item) return;
-            item.title.textContent = camera.label;
-            item.image.alt = camera.label;
-            item.video.setAttribute('aria-label', camera.label);
+            const effectiveName = camera.effective_name || camera.display_name || camera.label;
+            const technicalId = camera.hilLabel || camera.hilId || '';
+            item.title.textContent = effectiveName;
+            item.image.alt = effectiveName;
+            item.video.setAttribute('aria-label', effectiveName);
+            if (item.idBadge) {
+                item.idBadge.hidden = captureSource !== 'hil' || !technicalId;
+                item.idBadge.textContent = technicalId;
+            }
             item.active = camera.active;
             item.hilId = camera.hilId || (captureSource === 'hil' ? `cam${camera.deviceIndex}` : null);
-            item.hilLabel = camera.hilLabel || item.hilId || '';
+            item.hilLabel = technicalId || camera.hilLabel || item.hilId || '';
             item.hilCamera = camera;
             item.deviceIndex = captureSource === 'browser'
                 ? browserIndexes[camera.slot - 1]
@@ -596,15 +605,20 @@
         function hilSettingsFromConfig(result) {
             const cameras = (result.cameras || []).slice(0, 16).map((camera, index) => {
                 const slot = index + 1;
+                const technical = String(camera.label || camera.id || `cam${index}`);
+                const effectiveName = String(camera.effective_name || camera.display_name || technical);
                 const match = String(camera.id || camera.label || '').match(/^cam(\d+)$/);
                 const deviceIndex = match && Number(match[1]) <= 31 ? Number(match[1]) : index;
                 return {
                     slot,
-                    label: `Camera ${slot}`,
+                    label: effectiveName,
+                    display_name: camera.display_name || '',
+                    effective_name: effectiveName,
                     deviceIndex,
                     active: camera.online !== false,
-                    hilId: camera.id || camera.label || `cam${deviceIndex}`,
-                    hilLabel: camera.label || camera.id || `cam${deviceIndex}`,
+                    hilId: camera.id || technical || `cam${deviceIndex}`,
+                    hilLabel: technical || `cam${deviceIndex}`,
+                    alias_key: camera.alias_key || camera.by_path || technical,
                     model: camera.model || '',
                     by_path: camera.by_path || '',
                     usb_port: camera.usb_port || '',
@@ -1085,7 +1099,9 @@
                     : (Number(select.value) || 1);
                 select.replaceChildren();
                 configuredCameras.forEach(camera => {
-                    const option = new Option(camera.label, String(camera.slot));
+                    const technical = camera.hilLabel || camera.hilId || '';
+                    const label = technical && technical !== camera.label ? `${camera.label} (${technical})` : camera.label;
+                    const option = new Option(label, String(camera.slot));
                     option.selected = camera.slot === selected;
                     select.add(option);
                 });
@@ -1106,7 +1122,9 @@
                 input.type = 'checkbox';
                 input.value = String(camera.slot);
                 input.checked = previous.has(camera.slot);
-                label.append(input, document.createTextNode(camera.label));
+                const technical = camera.hilLabel || camera.hilId || '';
+                const labelText = technical && technical !== camera.label ? `${camera.label} (${technical})` : camera.label;
+                label.append(input, document.createTextNode(labelText));
                 thermalContainer.append(label);
             });
         }

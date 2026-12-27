@@ -61,7 +61,8 @@ presets still work.
 | `BACKEND_INVENTORY_PORT` | `8079` | Upstream inventory port (`/cameras.json`) |
 | `CAM_INVENTORY_URL` | derived | Optional full inventory URL override |
 | `V4L2_BRIDGE_URL` | empty | Optional remote allowlisted V4L2 bridge base URL |
-| `CALIBRATION_STATE_FILE` | `/tmp/hil-calibration.json` | Preset/software state JSON file |
+| `CALIBRATION_STATE_FILE` | `/app/state/hil-calibration.json` | Persistent calibration/software/display-name JSON store (named volume) |
+| `WEBCAM_STATE_VOLUME` | `webcam-layer-state` | Named Docker volume holding the persistent state file |
 
 ## Build / Run
 

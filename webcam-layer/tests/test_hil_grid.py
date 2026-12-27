@@ -283,6 +283,10 @@ class HilGridTests(unittest.TestCase):
             'id="drawerPreviewImage"',
             'id="drawerPreviewCompare"',
             'id="drawerPreviewCrosshair"',
+            'id="cameraNameInput"',
+            'id="swapNameTarget"',
+            'id="swapNameButton"',
+            'data-rename="0"',
             'let dirtyControls = new Set();',
             'let baselineValues = Object.freeze({});',
             'PREVIEW_DEBOUNCE_MS = 180',
@@ -299,6 +303,76 @@ class HilGridTests(unittest.TestCase):
         self.assertNotIn("innerHTML", refresh_block)
         self.assertNotIn(".src =", refresh_block.replace("img.src = streamUrlWithToken(cam)", ""))
 
+    def test_alias_persistence_swap_and_xss_escaping(self):
+        upstream = ThreadingHTTPServer(("127.0.0.1", 0), _FakeUpstream)
+        uport = upstream.server_address[1]
+        threading.Thread(target=upstream.serve_forever, daemon=True).start()
+        old = os.environ.copy()
+        tmpdir = tempfile.mkdtemp(prefix="hil-alias-test-")
+        try:
+            os.environ["BACKEND_HOST"] = "127.0.0.1"
+            os.environ["BACKEND_CAM_PORTS"] = f"{uport},{uport}"
+            os.environ["CAM_INVENTORY_URL"] = f"http://127.0.0.1:{uport}/cameras.json"
+            os.environ["CALIBRATION_STATE_FILE"] = os.path.join(tmpdir, "calibration.json")
+            os.environ["V4L2_BRIDGE_URL"] = ""
+            server = hil_grid.create_server("127.0.0.1", 0)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            base = f"http://127.0.0.1:{server.server_address[1]}"
+            try:
+                status, renamed = _post_json(base + "/api/cameras/aliases", {
+                    "action": "rename", "camera": 0, "name": "  Left   Stereo  ",
+                })
+                self.assertEqual(status, 200)
+                self.assertEqual(renamed["display_name"], "Left Stereo")
+                self.assertEqual(renamed["effective_name"], "Left Stereo")
+                with open(os.environ["CALIBRATION_STATE_FILE"], encoding="utf-8") as handle:
+                    saved = json.load(handle)
+                self.assertEqual(saved["aliases"]["/dev/v4l/by-path/pci-a"], "Left Stereo")
+                self.assertEqual(saved["cameras"]["/dev/v4l/by-path/pci-a"]["display_name"], "Left Stereo")
+
+                status, _ = _post_json(base + "/api/cameras/1/name", {"name": "Right Stereo"})
+                self.assertEqual(status, 200)
+                _post_json(base + "/api/cameras/0/controls", {"values": {"stereo_role": "left"}})
+                _post_json(base + "/api/cameras/1/controls", {"values": {"stereo_role": "right"}})
+                status, swapped = _post_json(base + "/api/cameras/aliases", {
+                    "action": "swap", "from": 0, "to": 1, "swap_roles": True,
+                })
+                self.assertEqual(status, 200)
+                self.assertEqual(swapped["from"]["effective_name"], "Right Stereo")
+                self.assertEqual(swapped["to"]["effective_name"], "Left Stereo")
+                with urllib.request.urlopen(base + "/cameras.json", timeout=3) as r:
+                    inventory = json.loads(r.read())
+                self.assertEqual(inventory["cameras"][0]["effective_name"], "Right Stereo")
+                self.assertEqual(inventory["cameras"][1]["effective_name"], "Left Stereo")
+                with urllib.request.urlopen(base + "/api/calibration", timeout=3) as r:
+                    calibration = json.loads(r.read())
+                self.assertEqual(calibration["cameras"][0]["display_name"], "Right Stereo")
+                self.assertEqual(calibration["cameras"][0]["software"]["stereo_role"], "right")
+                self.assertEqual(calibration["cameras"][1]["display_name"], "Left Stereo")
+                self.assertEqual(calibration["cameras"][1]["software"]["stereo_role"], "left")
+
+                malicious = '<img src=x onerror=alert(1)>'
+                status, xss = _post_json(base + "/api/cameras/aliases", {
+                    "action": "rename", "camera": 0, "name": malicious,
+                })
+                self.assertEqual(status, 200)
+                self.assertEqual(xss["display_name"], malicious)
+                with urllib.request.urlopen(base + "/", timeout=3) as r:
+                    page = r.read().decode("utf-8")
+                self.assertIn(hil_grid._esc(malicious), page)
+                self.assertNotIn(malicious, page)
+
+                status, long_name = _post_json(base + "/api/cameras/aliases", {
+                    "action": "rename", "camera": 0, "name": "X" * 100,
+                })
+                self.assertEqual(status, 200)
+                self.assertEqual(len(long_name["display_name"]), hil_grid.MAX_DISPLAY_NAME_LENGTH)
+            finally:
+                server.shutdown(); server.server_close()
+        finally:
+            upstream.shutdown(); upstream.server_close()
+            os.environ.clear(); os.environ.update(old)
+
     @unittest.skipUnless(shutil.which("node"), "node runtime is not installed in this test image")
     def test_drawer_runtime_preserves_edits_and_applies(self):
         cam = {
@@ -306,8 +380,15 @@ class HilGridTests(unittest.TestCase):
             "id_path": "pci-a", "device": "/dev/video0", "port": 8080,
             "format": "MJPEG", "encoder": "HW", "fps": 15, "resolution": "640x480",
             "stream_url": "/cam0/stream", "ui_url": "/cam0/",
+            "display_name": "", "effective_name": "cam0",
         }
-        page = hil_grid.render_page({"updated_at": "now", "count": 1, "fps": 15, "fps_tier": "multi", "cameras": [cam]})
+        cam1 = {
+            **cam, "slot": 1, "label": "cam1", "by_path": "/dev/v4l/by-path/test-b",
+            "usb_port": "1-2", "id_path": "pci-b", "device": "/dev/video1", "port": 8081,
+            "stream_url": "/cam1/stream", "ui_url": "/cam1/",
+            "display_name": "Right Stereo", "effective_name": "Right Stereo",
+        }
+        page = hil_grid.render_page({"updated_at": "now", "count": 2, "fps": 15, "fps_tier": "multi", "cameras": [cam, cam1]})
         handle = tempfile.NamedTemporaryFile("w", suffix=".html", delete=False, encoding="utf-8")
         handle.write(page)
         handle.close()

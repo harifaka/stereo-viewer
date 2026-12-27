@@ -16,7 +16,7 @@ class _FakeWebcam(BaseHTTPRequestHandler):
             body = json.dumps({
                 "count": 2, "fps_tier": "dual", "fps": 15,
                 "cameras": [
-                    {"slot": 0, "label": "cam0", "model": "SIGMASTAR FHD Camera", "by_path": "/dev/v4l/by-path/pci-a", "usb_port": "1-1", "device": "/dev/video2", "format": "MJPEG", "encoder": "HW", "fps": 15, "resolution": "640x480"},
+                    {"slot": 0, "label": "cam0", "display_name": "Left Stereo", "effective_name": "Left Stereo", "model": "SIGMASTAR FHD Camera", "by_path": "/dev/v4l/by-path/pci-a", "usb_port": "1-1", "device": "/dev/video2", "format": "MJPEG", "encoder": "HW", "fps": 15, "resolution": "640x480"},
                     {"slot": 1, "label": "cam1", "model": "SIGMASTAR FHD Camera", "by_path": "/dev/v4l/by-path/pci-b", "usb_port": "1-4", "device": "/dev/video0", "format": "MJPEG", "encoder": "HW", "fps": 15, "resolution": "640x480"},
                 ],
             }).encode()
@@ -82,6 +82,10 @@ class WebcamConnectorTests(unittest.TestCase):
         self.assertIsNone(error); self.assertEqual(source, self.base)
         self.assertEqual([c["id"] for c in cameras], ["cam0", "cam1"])
         self.assertEqual(cameras[0]["model"], "SIGMASTAR FHD Camera")
+        self.assertEqual(cameras[0]["id"], "cam0")
+        self.assertEqual(cameras[0]["display_name"], "Left Stereo")
+        self.assertEqual(cameras[0]["effective_name"], "Left Stereo")
+        self.assertEqual(cameras[1]["effective_name"], "cam1")
         self.assertEqual(cameras[1]["stream_url"], "/api/webcam/cam1/stream")
         self.assertEqual(cameras[1]["snapshot_url"], "/api/webcam/cam1/snapshot")
         calibration, csource, cerr = webcam_source.fetch_calibration()
@@ -107,7 +111,7 @@ class WebcamConnectorTests(unittest.TestCase):
         template_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "templates", "index.html")
         with open(template_path, encoding="utf-8") as handle:
             markup = handle.read()
-        for token in ('id="webcamConnector"', 'value="webcam"', 'id="swapWebcamCameras"', 'id="captureWebcamPair"', 'id="openWebcamTuning"', '/api/webcam/'):
+        for token in ('id="webcamConnector"', 'value="webcam"', 'id="swapWebcamCameras"', 'id="captureWebcamPair"', 'id="openWebcamTuning"', '/api/webcam/', 'effective_name', 'webcamSelectedCameraName'):
             self.assertIn(token, markup)
         # Guard against deployment-specific hosts/IPs leaking into the template.
         for forbidden in (".".join(("100", "100", "53", "30")), ".".join(("webcam", "tizedes", "com")), "https://" + ".".join(("tizedes", "com"))):

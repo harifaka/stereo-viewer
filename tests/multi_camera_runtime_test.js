@@ -15,6 +15,8 @@ const source = scripts[scripts.length - 1];
 const HIL_CAMERAS = Array.from({ length: 4 }, (_, index) => ({
   id: `cam${index}`,
   label: `cam${index}`,
+  display_name: index === 0 ? 'Left Stereo' : '',
+  effective_name: index === 0 ? 'Left Stereo' : `cam${index}`,
   slot: index,
   model: index === 2 ? 'USB V4L2 Camera' : 'SIGMASTAR FHD Camera',
   by_path: `/dev/v4l/by-path/test-cam${index}`,
@@ -268,6 +270,19 @@ vm.runInContext(source + exportCode, sandbox, { filename: 'multi_camera_client.j
     assert(item.card.dataset.structuralKey, 'card dataset key should be set');
     assert(item.card.querySelector, 'card factory should return a valid object with DOM access');
   }
+  assert.strictEqual(api.cameraCards.get(1).title.textContent, 'Left Stereo');
+  assert.strictEqual(api.cameraCards.get(1).idBadge.textContent, 'cam0');
+  assert.strictEqual(api.cameraCards.get(1).idBadge.hidden, false);
+  const card0Image = api.cameraCards.get(1).image;
+  card0Image.src = '/api/webcam/cam0/stream?start=1';
+  const renamedCameras = HIL_CAMERAS.map((camera, index) => (
+    index === 0 ? { ...camera, display_name: 'Main Left', effective_name: 'Main Left' } : camera
+  ));
+  api.renderCameraSettings(api.hilSettingsFromConfig({ cameras: renamedCameras }), { preserveLive: true });
+  assert.strictEqual(api.cameraCards.get(1).title.textContent, 'Main Left', 'poll should update effective name text in place');
+  assert.strictEqual(api.cameraCards.get(1).idBadge.textContent, 'cam0', 'technical camN badge should stay intact');
+  assert.strictEqual(api.cameraCards.get(1).card, firstCards[0], 'label update must not rebuild the card node');
+  assert.strictEqual(card0Image.src, '/api/webcam/cam0/stream?start=1', 'label update must not reset active stream img');
   const settings = api.hilSettingsFromConfig({ cameras: HIL_CAMERAS });
   api.renderCameraSettings(settings);
   await api.refreshHilMetadata();
