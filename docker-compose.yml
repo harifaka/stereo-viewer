@@ -16,7 +16,11 @@ services:
       BACKEND_CAM_PORTS: ${BACKEND_CAM_PORTS:-8080,8081,8082,8083}
       BACKEND_INVENTORY_PORT: ${BACKEND_INVENTORY_PORT:-8079}
       V4L2_BRIDGE_URL: ${V4L2_BRIDGE_URL:-}
-      CALIBRATION_STATE_FILE: ${CALIBRATION_STATE_FILE:-/tmp/hil-calibration.json}
+      CALIBRATION_STATE_FILE: ${CALIBRATION_STATE_FILE:-/app/state/hil-calibration.json}
+
+    volumes:
+      # Persistent calibration/software settings and custom camera display names.
+      - webcam_layer_state:/app/state
 
     ports:
       # Direct host access is strictly on BIND_IP (never 0.0.0.0).
@@ -47,6 +51,10 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+
+volumes:
+  webcam_layer_state:
+    name: ${WEBCAM_STATE_VOLUME:-webcam-layer-state}
 
 networks:
   proxy:

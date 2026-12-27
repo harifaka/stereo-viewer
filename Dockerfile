@@ -30,6 +30,7 @@ RUN apt-get update \
 
 WORKDIR /app
 COPY --from=builder /build/hil_grid.py /app/hil_grid.py
+RUN mkdir -p /app/state && chown -R app:app /app/state
 
 USER app
 EXPOSE 8079

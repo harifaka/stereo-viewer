@@ -14,6 +14,13 @@ const source = scripts[scripts.length - 1];
 const camerasMatch = html.match(/const initialCameras = (\[[\s\S]*?\]);\nconst serverDefaultMode/);
 assert(camerasMatch, 'initialCameras payload missing');
 const INITIAL_CAMERAS = JSON.parse(camerasMatch[1]);
+const cameraList = INITIAL_CAMERAS.map(cam => ({
+  ...cam,
+  display_name: cam.display_name || '',
+  effective_name: cam.effective_name || cam.display_name || cam.label || `cam${cam.slot}`,
+  alias_key: cam.alias_key || cam.by_path || cam.label,
+  stereo_role: cam.stereo_role || 'unassigned',
+}));
 
 class FakeClassList {
   constructor() { this.values = new Set(); }
@@ -99,6 +106,7 @@ class FakeElement {
     if (node.parentNode && node.parentNode !== this) node.parentNode.removeChild(node);
     node.parentNode = this;
     this.children.push(node);
+    if (this.tagName === 'SELECT' && node.tagName === 'OPTION') this.options.push(node);
     return node;
   }
   add(node) { this.appendChild(node); }
@@ -147,9 +155,21 @@ class FakeElement {
 }
 
 const elements = new Map();
+const elementTags = {
+  cameraNameInput: 'input',
+  swapNameTarget: 'select',
+  applyControls: 'button',
+  swapNameButton: 'button',
+  reloadControls: 'button',
+  revertControls: 'button',
+  resetControls: 'button',
+  closeDrawer: 'button',
+  drawerPreviewCrosshair: 'button',
+  drawerPreviewCompare: 'button',
+};
 function getElement(id) {
   if (!elements.has(id)) {
-    const element = new FakeElement('div', id);
+    const element = new FakeElement(elementTags[id] || 'div', id);
     if (id === 'overlayMode') element.value = 'off';
     if (id === 'settingsDrawer') element.classList.add('drawer');
     elements.set(id, element);
@@ -232,6 +252,29 @@ function stateResolution() {
 }
 
 const postLog = [];
+const aliasLog = [];
+
+function cleanAliasName(value) {
+  const text = String(value || '').replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return text.slice(0, 40).trim();
+}
+
+function cameraByRef(ref) {
+  const text = String(ref);
+  return cameraList.find(cam => String(cam.slot) === text || cam.label === text || cam.id === text || cam.by_path === text || cam.alias_key === text) || null;
+}
+
+function aliasEntry(cam) {
+  return {
+    key: cam.alias_key || cam.by_path || cam.label,
+    slot: cam.slot,
+    label: cam.label || `cam${cam.slot}`,
+    by_path: cam.by_path || 'none',
+    display_name: cam.display_name || '',
+    effective_name: cam.effective_name || cam.display_name || cam.label || `cam${cam.slot}`,
+    stereo_role: cam.stereo_role || 'unassigned',
+  };
+}
 
 function jsonResponse(payload, ok = true) {
   return {
@@ -245,10 +288,48 @@ function jsonResponse(payload, ok = true) {
 async function fakeFetch(url, options = {}) {
   const pathname = String(url).split('?')[0];
   if (pathname === '/cameras.json') {
-    return jsonResponse({ updated_at: '2026-01-01T00:00:00Z', count: INITIAL_CAMERAS.length, fps_tier: 'multi', fps: 10, cameras: INITIAL_CAMERAS });
+    return jsonResponse({ updated_at: '2026-01-01T00:00:00Z', count: cameraList.length, fps_tier: 'multi', fps: 10, cameras: JSON.parse(JSON.stringify(cameraList)) });
+  }
+  if (pathname === '/api/cameras/aliases' && options.method === 'POST') {
+    const body = JSON.parse(options.body || '{}');
+    aliasLog.push(body);
+    if (body.action === 'rename') {
+      const cam = cameraByRef(body.camera);
+      if (!cam) return jsonResponse({ error: 'Unknown camera' }, false);
+      const clean = cleanAliasName(body.name);
+      cam.display_name = clean;
+      cam.effective_name = clean || cam.label || `cam${cam.slot}`;
+      return jsonResponse({ ok: true, key: cam.alias_key, display_name: clean, effective_name: cam.effective_name, camera: aliasEntry(cam) });
+    }
+    if (body.action === 'swap') {
+      const source = cameraByRef(body.from);
+      const target = cameraByRef(body.to);
+      if (!source || !target || source === target) return jsonResponse({ error: 'Unknown or same camera' }, false);
+      const sourceName = source.display_name || '';
+      const targetName = target.display_name || '';
+      source.display_name = targetName;
+      target.display_name = sourceName;
+      source.effective_name = targetName || source.label || `cam${source.slot}`;
+      target.effective_name = sourceName || target.label || `cam${target.slot}`;
+      if (body.swap_roles !== false) {
+        const sourceRole = source.stereo_role || 'unassigned';
+        source.stereo_role = target.stereo_role || 'unassigned';
+        target.stereo_role = sourceRole;
+      }
+      const updated = [aliasEntry(source), aliasEntry(target)];
+      return jsonResponse({ ok: true, updated, from: updated[0], to: updated[1] });
+    }
+    return jsonResponse({ error: 'Unsupported alias action' }, false);
   }
   if (pathname === '/api/cameras/0/controls' && (!options.method || options.method === 'GET')) {
-    return jsonResponse(JSON.parse(JSON.stringify(serverState.controls)));
+    const payload = JSON.parse(JSON.stringify(serverState.controls));
+    const camera = cameraByRef(0);
+    if (camera) {
+      payload.display_name = camera.display_name || '';
+      payload.effective_name = camera.effective_name || camera.label || 'cam0';
+      payload.alias_key = camera.alias_key || camera.by_path;
+    }
+    return jsonResponse(payload);
   }
   if (pathname === '/api/cameras/0/controls' && options.method === 'POST') {
     const body = JSON.parse(options.body || '{}');
@@ -316,6 +397,7 @@ const exportCode = `
   getCurrentSlot: () => currentSlot,
   getBaseline: () => baselineValues,
   getPreviewStreamSlot: () => previewStreamSlot,
+  getInventoryCameras: () => currentInventoryCameras,
   setLayer: (layer) => { activeLayer = layer; renderControls(); },
   isDirty: (id) => dirtyControls.has(id),
   getPending: (id) => pendingValues.get(id)
@@ -396,7 +478,9 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   assert.strictEqual(previewImage.getAttribute('src'), null, 'close must detach preview stream');
   assert.strictEqual(api.getPreviewStreamSlot(), null);
   assert.strictEqual(postLog.length, postsBeforeClose + 1, 'close with dirty edits should restore baseline');
-  assert.deepStrictEqual(postLog[postLog.length - 1], JSON.parse(JSON.stringify(baseline)), 'close should send exact baseline snapshot');
+  const baselineControls = JSON.parse(JSON.stringify(baseline));
+  delete baselineControls.display_name;
+  assert.deepStrictEqual(postLog[postLog.length - 1], baselineControls, 'close should send exact baseline snapshot');
   assert.strictEqual(serverState.controls.layers[0].controls[1].value, 50);
   assert.strictEqual(serverState.controls.layers[0].controls[0].value, 1);
 
@@ -498,7 +582,64 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   assert.strictEqual(postLog.length, postsBeforeAppliedResolutionClose, 'close after applied resolution must not revert');
   assert.strictEqual(controlValue('resolution'), '1920x1080');
 
-  console.log('webcam drawer runtime check OK: live preview, debounced preview, resolution reconnect, revert on close, and apply persistence');
+  // Custom camera display name edit, poll focus protection, Apply, and one-click cable-swap rename.
+  aliasLog.length = 0;
+  await api.openDrawer(0);
+  const nameInput = document.getElementById('cameraNameInput');
+  const drawerTitle = document.getElementById('drawerTitle');
+  assert(nameInput, 'camera name input should exist');
+  assert.strictEqual(nameInput.value, '');
+  assert.strictEqual(api.getBaseline().display_name, '');
+  nameInput.focus();
+  nameInput.value = '  Left   Stereo  ';
+  nameInput.dispatch('input');
+  assert.strictEqual(status.textContent, 'Unsaved changes');
+  assert(api.isDirty('display_name'));
+  assert.strictEqual(document.activeElement, nameInput);
+  const nameRowsBefore = layerContent._rows;
+  await api.refreshInventory();
+  await api.refreshStates();
+  await api.loadControls(false);
+  await wait(40);
+  assert.strictEqual(nameInput.value, '  Left   Stereo  ', 'poll must not overwrite typed camera name');
+  assert.strictEqual(document.activeElement, nameInput, 'poll must not steal name input focus');
+  assert.strictEqual(layerContent._rows, nameRowsBefore, 'poll must not re-render drawer while naming');
+  assert.strictEqual(aliasLog.length, 0, 'typing a name must not spam the alias API');
+  document.activeElement = document.getElementById('applyControls');
+  await api.applyControls();
+  assert.strictEqual(aliasLog.length, 1);
+  assert.strictEqual(aliasLog[0].action, 'rename');
+  assert.strictEqual(status.textContent, 'Saved');
+  assert.strictEqual(drawerTitle.textContent, 'Left Stereo');
+  assert.strictEqual(nameInput.value, 'Left Stereo');
+  assert.strictEqual(api.getBaseline().display_name, 'Left Stereo');
+  assert.strictEqual(cameraList[0].effective_name, 'Left Stereo');
+  assert.strictEqual(document.activeElement.id, 'cameraNameInput');
+  const aliasesBeforeClose = aliasLog.length;
+  await api.closeDrawer();
+  assert.strictEqual(aliasLog.length, aliasesBeforeClose, 'closing after applied name must not rename again');
+
+  await api.openDrawer(0);
+  assert.strictEqual(document.getElementById('cameraNameInput').value, 'Left Stereo');
+  assert.strictEqual(document.getElementById('drawerTitle').textContent, 'Left Stereo');
+  const swapSelect = document.getElementById('swapNameTarget');
+  assert(swapSelect && swapSelect.options && swapSelect.options.length >= 1, 'swap target list should include the other camera');
+  swapSelect.value = 'cam1';
+  document.getElementById('swapNameButton').dispatch('click');
+  await wait(60);
+  assert.strictEqual(aliasLog[aliasLog.length - 1].action, 'swap');
+  assert.strictEqual(aliasLog[aliasLog.length - 1].swap_roles, true);
+  assert.strictEqual(cameraList[0].effective_name, 'Right Stereo');
+  assert.strictEqual(cameraList[1].effective_name, 'Left Stereo');
+  assert.strictEqual(document.getElementById('cameraNameInput').value, 'Right Stereo');
+  assert.strictEqual(document.getElementById('drawerTitle').textContent, 'Right Stereo');
+  assert.strictEqual(api.getBaseline().display_name, 'Right Stereo');
+  const aliasesBeforeSwapClose = aliasLog.length;
+  await api.closeDrawer();
+  assert.strictEqual(aliasLog.length, aliasesBeforeSwapClose, 'closing after name swap must not re-swap');
+  assert.strictEqual(cameraList[0].effective_name, 'Right Stereo');
+
+  console.log('webcam drawer runtime check OK: live preview, debounced preview, resolution reconnect, revert on close, alias naming/swap, and apply persistence');
 })().catch(error => {
   console.error(error);
   process.exit(1);
