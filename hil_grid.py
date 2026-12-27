@@ -43,6 +43,11 @@ CAM_PATH_RE = re.compile(r"^/cam(\d+)(/.*)?$")
 CAM_NAME_RE = re.compile(r"^cam[0-9]+$")
 DEVICE_RE = re.compile(r"^/dev/video[0-9]+$")
 PRESET_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$")
+RESOLUTION_RE = re.compile(r"^(\d+)x(\d+)$")
+DEFAULT_RESOLUTION = "640x480"
+_FORMAT_BLOCK_RE = re.compile(r"^\s*\[\d+\]:\s*'([^']+)'")
+_SIZE_RE = re.compile(r"^\s*Size:\s*(?:Discrete|Stepwise)\s+(\d+)x(\d+)", re.I)
+_FPS_RE = re.compile(r"\(\s*(\d+(?:\.\d+)?)\s*fps\s*\)", re.I)
 HOP_BY_HOP_HEADERS = {
     "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
     "te", "trailer", "trailers", "transfer-encoding", "upgrade",
@@ -183,7 +188,16 @@ def _inventory_cache() -> tuple[dict, bytes, str]:
         req = urllib.request.Request(inventory_url(), headers={"Accept": "application/json", "User-Agent": "hil-studio/2.0"})
         with urllib.request.urlopen(req, timeout=4) as resp:
             raw = resp.read(4 * 1024 * 1024)
-        return _normalize_inventory(json.loads(raw.decode("utf-8"))), raw, "upstream"
+        data = _normalize_inventory(json.loads(raw.decode("utf-8")))
+        enriched_cameras = []
+        for cam in data.get("cameras") or []:
+            modes = _normalize_modes(cam.get("modes") or cam.get("supported_modes") or [])
+            if not modes:
+                modes, _error = read_device_formats(str(cam.get("device") or ""), cam.get("format"))
+            enriched_cameras.append(attach_mode_fields(cam, modes))
+        data["cameras"] = enriched_cameras
+        body = (json.dumps(data, indent=2) + "\n").encode("utf-8")
+        return data, body, "upstream"
     except Exception:
         fallback = _probe_fallback_inventory()
         return fallback, (json.dumps(fallback, indent=2) + "\n").encode("utf-8"), "fallback"
@@ -216,6 +230,7 @@ def _probe_fallback_inventory() -> dict:
             "resolution": f"{res.get('width', '?')}x{res.get('height', '?')}",
             "stream_url": f"/cam{slot}/stream", "ui_url": f"/cam{slot}/",
         })
+    cameras = [attach_mode_fields(cam) for cam in cameras]
     return {
         "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "count": len(cameras), "max_cameras": len(base_ports()),
@@ -266,7 +281,7 @@ def enrich_camera(cam: dict) -> dict:
         enriched.setdefault(key, value)
     if not enriched.get("model"):
         enriched["model"] = "USB V4L2 Camera"
-    return enriched
+    return attach_mode_fields(enriched)
 
 
 # ---------------------------------------------------------------------------
@@ -310,6 +325,7 @@ LAYER_DEFINITIONS = [
             {"id": "zoom_absolute", "label": "Zoom", "type": "int", "v4l2": ["zoom_absolute"]},
             {"id": "pan_absolute", "label": "Pan", "type": "int", "v4l2": ["pan_absolute"]},
             {"id": "tilt_absolute", "label": "Tilt", "type": "int", "v4l2": ["tilt_absolute"]},
+            {"id": "resolution", "label": "Resolution", "type": "menu", "software": True, "camera_setting": "resolution"},
             {"id": "orientation", "label": "Software preview orientation", "type": "menu", "software": True, "default": 0,
              "menu": [{"value": 0, "label": "0°"}, {"value": 90, "label": "90°"}, {"value": 180, "label": "180°"}, {"value": 270, "label": "270°"}]},
             {"id": "flip_horizontal", "label": "Horizontal flip (software)", "type": "bool", "software": True, "default": False},
@@ -328,6 +344,121 @@ COPY_CONTROLS = ["exposure_auto", "exposure_absolute", "gain", "iso_sensitivity"
 _CTRL_LINE_RE = re.compile(r"^\s*([a-z0-9_]+)\s+0x[0-9a-fA-F]+\s+\((int|bool|menu)\)\s*:\s*(.*)$")
 _MENU_ITEM_RE = re.compile(r"^\s+(\d+):\s+(.+?)\s*$")
 _KV_RE = re.compile(r"([A-Za-z_]+)=([^\s]+)")
+
+
+def _clean_fps(value) -> float | int:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return 0
+    if not number or number < 0:
+        return 0
+    return int(number) if number.is_integer() else round(number, 2)
+
+
+def _canonical_format_name(value) -> str:
+    text = str(value or "").strip().upper()
+    if text in ("MJPG", "MJPEG"):
+        return "MJPG"
+    return text
+
+
+def _normalize_modes(raw_modes) -> list[dict]:
+    modes: dict[tuple[int, int], dict] = {}
+    for item in raw_modes or []:
+        if isinstance(item, str):
+            resolution = item.strip()
+            max_fps = 0
+        elif isinstance(item, dict):
+            resolution = str(item.get("resolution") or "").strip()
+            if not resolution and item.get("width") is not None and item.get("height") is not None:
+                resolution = f"{item.get('width')}x{item.get('height')}"
+            max_fps = _clean_fps(item.get("max_fps", item.get("fps", 0)))
+        else:
+            continue
+        match = RESOLUTION_RE.match(resolution)
+        if not match:
+            continue
+        width, height = int(match.group(1)), int(match.group(2))
+        if width <= 0 or height <= 0:
+            continue
+        mode = {"resolution": f"{width}x{height}", "width": width, "height": height, "max_fps": max_fps, "fps": max_fps}
+        existing = modes.get((width, height))
+        if existing is None or max_fps > existing.get("max_fps", 0):
+            modes[(width, height)] = mode
+    return [modes[key] for key in sorted(modes, key=lambda dims: (dims[0] * dims[1], dims[0], dims[1]))]
+
+
+def attach_mode_fields(cam: dict, modes: list[dict] | None = None) -> dict:
+    normalized = _normalize_modes(modes if modes is not None else (cam.get("modes") or cam.get("supported_modes") or []))
+    if not normalized:
+        resolution = str(cam.get("resolution") or "").strip()
+        if RESOLUTION_RE.match(resolution):
+            normalized = _normalize_modes([{"resolution": resolution, "max_fps": cam.get("fps", 0)}])
+    result = dict(cam)
+    result["modes"] = normalized
+    result["supported_modes"] = normalized
+    result["supported_resolutions"] = [mode["resolution"] for mode in normalized]
+    result["resolutions"] = result["supported_resolutions"]
+    return result
+
+
+def parse_v4l2_formats_output(text: str, active_format: str | None = None) -> list[dict]:
+    """Parse `v4l2-ctl --list-formats-ext` into discrete modes sorted ascending.
+
+    Filters to the active capture format (MJPEG/MJPG normalized together) and
+    falls back to MJPG then YUYV then the first advertised format. Each mode
+    carries the maximum hardware FPS reported across its discrete intervals.
+    """
+    blocks: list[dict] = []
+    current: dict | None = None
+    current_size: tuple[int, int] | None = None
+    for line in (text or "").splitlines():
+        fmt = _FORMAT_BLOCK_RE.match(line)
+        if fmt:
+            current = {"code": _canonical_format_name(fmt.group(1)), "raw_code": fmt.group(1), "sizes": {}}
+            blocks.append(current)
+            current_size = None
+            continue
+        if current is None:
+            continue
+        size = _SIZE_RE.match(line)
+        if size:
+            width, height = int(size.group(1)), int(size.group(2))
+            if width > 0 and height > 0:
+                current_size = (width, height)
+                current["sizes"].setdefault(current_size, 0)
+            continue
+        if current_size is not None:
+            fps_match = _FPS_RE.search(line)
+            if fps_match:
+                fps = _clean_fps(fps_match.group(1))
+                if fps > current["sizes"].get(current_size, 0):
+                    current["sizes"][current_size] = fps
+    if not blocks:
+        return []
+    selected: dict | None = None
+    wanted = _canonical_format_name(active_format)
+    if wanted:
+        selected = next((block for block in blocks if block["code"] == wanted), None)
+    if selected is None:
+        for preferred in ("MJPG", "YUYV"):
+            selected = next((block for block in blocks if block["code"] == preferred), None)
+            if selected is not None:
+                break
+    if selected is None:
+        selected = blocks[0]
+    modes = []
+    for (width, height), max_fps in sorted(selected["sizes"].items(), key=lambda item: (item[0][0] * item[0][1], item[0][0], item[0][1])):
+        modes.append({
+            "resolution": f"{width}x{height}",
+            "width": width,
+            "height": height,
+            "max_fps": max_fps,
+            "fps": max_fps,
+            "format": selected["code"],
+        })
+    return modes
 
 
 def parse_v4l2_ctrl_output(text: str) -> dict[str, dict]:
@@ -368,6 +499,19 @@ def _run_v4l2(args: list[str], timeout: float = 3.0) -> tuple[int, str, str]:
         return 1, "", str(exc)
 
 
+def _run_v4l2_device(device: str, extra_args: list[str], timeout: float = 4.0) -> tuple[int, str, str]:
+    if not DEVICE_RE.match(device or ""):
+        return 1, "", "invalid device"
+    try:
+        proc = subprocess.run(
+            ["v4l2-ctl", f"--device={device}", *extra_args],
+            shell=False, capture_output=True, text=True, timeout=timeout, check=False,
+        )
+        return proc.returncode, proc.stdout, proc.stderr
+    except Exception as exc:
+        return 1, "", str(exc)
+
+
 def remote_bridge_request(method: str, path: str, payload: dict | None = None, timeout: float = 3.0) -> dict:
     base = bridge_url()
     if not base:
@@ -398,6 +542,118 @@ def read_device_controls(device: str) -> tuple[dict[str, dict] | None, str | Non
         except Exception as exc:
             return None, f"V4L2 bridge error: {exc}"
     return None, "Device node not accessible in this container (no local device or V4L2_BRIDGE_URL)"
+
+
+def read_device_formats(device: str, active_format: str | None = None) -> tuple[list[dict], str | None]:
+    """Return (modes, error) using `v4l2-ctl --device=<dev> --list-formats-ext`."""
+    if not device or not DEVICE_RE.match(device):
+        return [], "No /dev/video device reported for this camera"
+    if os.path.exists(device):
+        rc, out, err = _run_v4l2_device(device, ["--list-formats-ext"])
+        if rc != 0:
+            return [], (err or out or "v4l2-ctl --list-formats-ext failed").strip()[:200]
+        modes = parse_v4l2_formats_output(out, active_format)
+        return modes, None if modes else "No capture modes reported by device"
+    if bridge_url():
+        query = urllib.parse.urlencode({"device": device, "format": active_format or ""})
+        try:
+            payload = remote_bridge_request("GET", "/api/v4l2/formats?" + query, timeout=4.0)
+            modes = _normalize_modes(payload.get("modes") or [])
+            if not modes and isinstance(payload.get("output"), str):
+                modes = parse_v4l2_formats_output(payload.get("output") or "", active_format)
+            return modes, payload.get("error")
+        except Exception as exc:
+            return [], f"V4L2 bridge error: {exc}"
+    return [], "Device node not accessible in this container (no local device or V4L2_BRIDGE_URL)"
+
+
+def camera_modes(cam: dict) -> list[dict]:
+    modes = _normalize_modes(cam.get("modes") or cam.get("supported_modes") or [])
+    if not modes:
+        modes, _error = read_device_formats(str(cam.get("device") or ""), cam.get("format"))
+    if not modes:
+        resolution = str(cam.get("resolution") or "").strip()
+        if RESOLUTION_RE.match(resolution):
+            modes = _normalize_modes([{"resolution": resolution, "max_fps": cam.get("fps", 0)}])
+    return modes
+
+
+def resolution_state_file() -> Path:
+    return Path(os.environ.get("CAMERA_RESOLUTION_STATE_FILE") or os.environ.get("USTREAMER_RESOLUTION_STATE") or "/tmp/ustreamer-resolutions.json")
+
+
+def load_resolution_overrides() -> dict[str, str]:
+    path = resolution_state_file()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    table = data.get("resolutions") if isinstance(data.get("resolutions"), dict) else data
+    overrides: dict[str, str] = {}
+    for key, value in table.items():
+        if isinstance(key, str) and isinstance(value, str) and RESOLUTION_RE.match(value.strip()):
+            overrides[key] = value.strip()
+    return overrides
+
+
+def save_resolution_overrides(overrides: dict[str, str]) -> None:
+    path = resolution_state_file()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + f".tmp.{os.getpid()}")
+        payload = {"version": 1, "resolutions": dict(sorted(overrides.items()))}
+        tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+    except Exception:
+        pass
+
+
+def _resolution_by_path(cam: dict) -> str:
+    by_path = str(cam.get("by_path") or "").strip()
+    if by_path and by_path.lower() not in ("none", "fallback", "unknown"):
+        return by_path
+    return camera_state_key(cam)
+
+
+def set_camera_resolution(cam: dict, resolution, state: dict | None = None) -> dict:
+    state = state if state is not None else load_state()
+    modes = camera_modes(cam)
+    allowed = {mode["resolution"]: mode for mode in modes}
+    desired = str(resolution or "").strip()
+    if not RESOLUTION_RE.match(desired) or (allowed and desired not in allowed):
+        choices = ", ".join(allowed) if allowed else DEFAULT_RESOLUTION
+        raise ValueError(f"Resolution {desired!r} is not supported by this camera ({choices})")
+    key = camera_state_key(cam)
+    sw = software_state(state, key)
+    current = str(sw.get("resolution") or cam.get("resolution") or DEFAULT_RESOLUTION).strip()
+    by_path = _resolution_by_path(cam)
+    restart = desired != current
+    if restart:
+        if bridge_url():
+            payload = remote_bridge_request("POST", "/api/v4l2/resolution", {
+                "by_path": by_path,
+                "device": cam.get("device"),
+                "slot": cam.get("slot"),
+                "format": cam.get("format"),
+                "resolution": desired,
+            }, timeout=4.0)
+            if isinstance(payload, dict) and payload.get("ok") is False:
+                raise RuntimeError(payload.get("error") or "Resolution update failed")
+        else:
+            overrides = load_resolution_overrides()
+            overrides[by_path] = desired
+            save_resolution_overrides(overrides)
+        sw["resolution"] = desired
+        save_state(state)
+    return {
+        "value": desired,
+        "by_path": by_path,
+        "previous": current,
+        "restart": restart,
+        "modes": modes,
+    }
 
 
 def write_device_control(device: str, control_id: str, value) -> None:
@@ -482,7 +738,7 @@ def software_state(state: dict, key: str) -> dict:
     return sw
 
 
-def _control_view(defn: dict, raw: dict | None, key: str, state: dict, access_error: str | None) -> dict:
+def _control_view(defn: dict, raw: dict | None, key: str, state: dict, access_error: str | None, cam: dict | None = None, camera_count: int = 1) -> dict:
     base = {
         "id": defn["id"], "label": defn["label"], "type": defn.get("type", "int"),
         "software": bool(defn.get("software")), "supported": False,
@@ -491,6 +747,39 @@ def _control_view(defn: dict, raw: dict | None, key: str, state: dict, access_er
         "default": defn.get("default"), "value": None, "menu": defn.get("menu"),
         "unit": defn.get("unit"),
     }
+    if defn.get("camera_setting") == "resolution":
+        cam = cam or {}
+        modes = camera_modes(cam)
+        sw = software_state(state, key)
+        current = str(sw.get("resolution") or cam.get("resolution") or DEFAULT_RESOLUTION)
+        menu = []
+        for mode in modes:
+            fps = mode.get("max_fps") or mode.get("fps") or 0
+            label = f"{mode['resolution']} ({fps} fps max)" if fps else mode["resolution"]
+            menu.append({"value": mode["resolution"], "label": label, "max_fps": fps})
+        if modes and current not in {m["value"] for m in menu}:
+            # Keep the live resolution selectable while the launcher applies a restart.
+            if RESOLUTION_RE.match(current):
+                menu.insert(0, {"value": current, "label": current, "max_fps": 0})
+        hint = None
+        if camera_count >= 3:
+            hint = (
+                "USB 2.0 shared bandwidth: with 3–4 cameras streaming, prefer 1280x720 for all four, "
+                "or 1920x1080 on the stereo pair (cam0/cam1) while keeping secondary cameras at 640x480."
+            )
+        base.update({
+            "supported": bool(menu),
+            "writable": bool(menu),
+            "reported": bool(menu),
+            "software": True,
+            "value": current,
+            "default": DEFAULT_RESOLUTION,
+            "menu": menu,
+            "modes": modes,
+            "hint": hint,
+            "reason": None if menu else (access_error or "No capture modes reported by camera"),
+        })
+        return base
     if defn.get("software"):
         sw = software_state(state, key)
         value = sw.get(defn["id"], defn.get("default"))
@@ -532,16 +821,21 @@ def _control_view(defn: dict, raw: dict | None, key: str, state: dict, access_er
     return base
 
 
-def camera_controls(cam: dict, state: dict | None = None) -> dict:
+def camera_controls(cam: dict, state: dict | None = None, camera_count: int = 1) -> dict:
     state = state if state is not None else load_state()
     key = camera_state_key(cam)
     device = str(cam.get("device") or "")
     raw, access_error = read_device_controls(device)
     layers = []
     for layer in LAYER_DEFINITIONS:
-        controls = [_control_view(d, raw, key, state, access_error) for d in layer["controls"]]
+        controls = [_control_view(d, raw, key, state, access_error, cam=cam, camera_count=camera_count) for d in layer["controls"]]
         layers.append({"id": layer["id"], "key": layer["key"], "name": layer["name"], "controls": controls})
+    modes = camera_modes(cam)
     return {
+        "modes": modes,
+        "supported_modes": modes,
+        "supported_resolutions": [mode["resolution"] for mode in modes],
+        "resolutions": [mode["resolution"] for mode in modes],
         "key": key, "slot": cam.get("slot"), "label": cam.get("label"),
         "model": cam.get("model") or "USB V4L2 Camera",
         "by_path": cam.get("by_path"), "usb_port": cam.get("usb_port"),
@@ -555,13 +849,18 @@ def camera_controls(cam: dict, state: dict | None = None) -> dict:
 def calibration_export() -> dict:
     state = load_state()
     cameras = []
-    for cam in inventory_cameras():
+    inventory = inventory_cameras()
+    for cam in inventory:
         enriched = enrich_camera(cam)
-        ctrl = camera_controls(enriched, state)
+        ctrl = camera_controls(enriched, state, camera_count=len(inventory))
         key = camera_state_key(enriched)
         sw = software_state(state, key)
         cameras.append({
             **{k: enriched.get(k) for k in ("slot", "label", "model", "by_path", "usb_port", "id_path", "device", "format", "encoder", "fps", "resolution", "stream_url", "ui_url")},
+            "modes": enriched.get("modes") or [],
+            "supported_modes": enriched.get("supported_modes") or [],
+            "supported_resolutions": enriched.get("supported_resolutions") or [],
+            "resolutions": enriched.get("resolutions") or [],
             "key": key, "software": dict(sw),
             "accessible": ctrl["accessible"], "access_error": ctrl["access_error"],
             "hardware_control_count": ctrl["hardware_control_count"],
@@ -646,6 +945,13 @@ def apply_values_to_camera(cam: dict, state: dict, values: dict) -> dict:
         view = defs.get(cid)
         if view is None:
             skipped.append({"control": cid, "reason": "unknown control"})
+            continue
+        if cid == "resolution":
+            try:
+                set_camera_resolution(cam, value, state)
+                applied.append(cid)
+            except Exception as exc:
+                skipped.append({"control": cid, "reason": str(exc)})
             continue
         if view.get("software"):
             sw = software_state(state, camera_state_key(cam))
@@ -966,6 +1272,7 @@ PAGE_TEMPLATE = '''<!doctype html>
   .control-row input[type="checkbox"] { width:18px; height:18px; accent-color:var(--accent); }
   .control-row select { width:100%; }
   .control-reason { color:var(--muted); font-size:.7rem; margin-top:4px; }
+  .control-hint { color:var(--amber); line-height:1.4; }
   .profile-box { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:12px; margin-bottom:10px; }
   .profile-box h3 { margin:0 0 8px; font-size:.86rem; }
   .profile-row { display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
@@ -1094,7 +1401,9 @@ let previewFlushPromise = null;
 let previewRetryTimer = null;
 let previewStreamSlot = null;
 let previewCompareActive = false;
+let resolutionReconnectToken = 0;
 const PREVIEW_DEBOUNCE_MS = 180;
+const RESOLUTION_CLIENT_RE = /^(\d+)x(\d+)$/;
 
 function setDrawerStatus(message, state = '') {
   const el = document.getElementById('drawerStatus');
@@ -1174,6 +1483,7 @@ function mountDrawerPreview(slot, controls = null) {
 }
 function detachDrawerPreview() {
   clearPreviewRetry();
+  resolutionReconnectToken += 1;
   previewCompareActive = false;
   previewStreamSlot = null;
   const img = document.getElementById('drawerPreviewImage');
@@ -1233,6 +1543,48 @@ async function postControlValues(slot, values) {
   if (!res.ok) throw new Error(data.error || 'Update failed');
   return data;
 }
+function resolutionRestartRequested(data, values) {
+  if (!values || !Object.prototype.hasOwnProperty.call(values, 'resolution')) return false;
+  if (data && Array.isArray(data.results)) {
+    const item = data.results.find(entry => entry && entry.control === 'resolution');
+    if (item) return Boolean(item.restart);
+  }
+  return true;
+}
+function reconnectPreviewAfterResolution(slot, resolution) {
+  const targetSlot = Number(slot);
+  const token = ++resolutionReconnectToken;
+  const match = String(resolution || '').match(RESOLUTION_CLIENT_RE);
+  const expectedWidth = match ? Number(match[1]) : 0;
+  const expectedHeight = match ? Number(match[2]) : 0;
+  const attempt = async () => {
+    if (token !== resolutionReconnectToken || !drawer.classList.contains('open') || currentSlot === null || Number(currentSlot) !== targetSlot) return;
+    let ready = false;
+    try {
+      const res = await fetch(`/cam${targetSlot}/state`, {cache: 'no-store'});
+      if (res.ok) {
+        const data = await res.json();
+        const source = data.result?.source || {};
+        const dims = source.resolution || {};
+        const online = source.online !== false;
+        const dimsMatch = !expectedWidth || !expectedHeight || (Number(dims.width) === expectedWidth && Number(dims.height) === expectedHeight);
+        ready = online && dimsMatch;
+      }
+    } catch (e) {}
+    if (ready) {
+      const img = document.getElementById('drawerPreviewImage');
+      if (img) {
+        clearPreviewRetry();
+        previewStreamSlot = targetSlot;
+        img.hidden = false;
+        img.src = `/cam${targetSlot}/stream?resolution=${encodeURIComponent(resolution)}&reconnect=${Date.now()}`;
+      }
+      return;
+    }
+    setTimeout(attempt, 250);
+  };
+  setTimeout(attempt, 250);
+}
 async function flushLivePreview() {
   if (previewCompareActive) return previewFlushPromise;
   if (previewFlushInFlight) {
@@ -1248,7 +1600,10 @@ async function flushLivePreview() {
   previewFlushQueued = false;
   const promise = (async () => {
     try {
-      await postControlValues(slot, values);
+      const data = await postControlValues(slot, values);
+      if (resolutionRestartRequested(data, values)) {
+        reconnectPreviewAfterResolution(slot, values.resolution);
+      }
     } catch (e) {
       setDrawerStatus(e.message, 'error');
       const st = document.getElementById('controlStatus');
@@ -1307,6 +1662,9 @@ async function revertActiveEdits() {
   setDrawerStatus('Reverting…', '');
   try {
     const data = await postControlValues(slot, restore);
+    if (resolutionRestartRequested(data, restore)) {
+      reconnectPreviewAfterResolution(slot, restore.resolution);
+    }
     if (data && data.controls) {
       currentControls = data.controls;
     } else if (currentControls) {
@@ -1405,6 +1763,7 @@ function controlRow(camSlot, c) {
     <div class="control-top"><span class="control-name">${escHtml(c.label)}</span>${badge}</div>
     ${input}
     ${c.v4l2_name ? `<div class="control-reason">v4l2: <code>${escHtml(c.v4l2_name)}</code> · current: ${escHtml(c.value ?? '—')}</div>` : ''}
+    ${c.hint ? `<div class="control-reason control-hint">${escHtml(c.hint)}</div>` : ''}
   </div>`;
 }
 function findControlRow(controlId) {
@@ -1541,6 +1900,9 @@ async function applyControls() {
   setDrawerStatus('Applying…', '');
   try {
     const data = await postControlValues(Number(currentSlot), values);
+    if (resolutionRestartRequested(data, values)) {
+      reconnectPreviewAfterResolution(Number(currentSlot), values.resolution);
+    }
     if (data && data.controls) {
       currentControls = data.controls;
     } else if (currentControls) {
@@ -1588,7 +1950,10 @@ async function startPreviewCompare() {
   setCompareVisual(true);
   const restore = Object.assign({}, baselineValues);
   try {
-    await postControlValues(Number(currentSlot), restore);
+    const data = await postControlValues(Number(currentSlot), restore);
+    if (resolutionRestartRequested(data, restore)) {
+      reconnectPreviewAfterResolution(Number(currentSlot), restore.resolution);
+    }
   } catch (e) {
     setCompareVisual(false);
     setDrawerStatus(e.message, 'error');
@@ -1604,7 +1969,10 @@ async function stopPreviewCompare() {
   const values = dirtyValueMap();
   if (!Object.keys(values).length) return;
   try {
-    await postControlValues(Number(currentSlot), values);
+    const data = await postControlValues(Number(currentSlot), values);
+    if (resolutionRestartRequested(data, values)) {
+      reconnectPreviewAfterResolution(Number(currentSlot), values.resolution);
+    }
   } catch (e) {
     setDrawerStatus(e.message, 'error');
   }
@@ -2152,8 +2520,9 @@ class Handler(BaseHTTPRequestHandler):
             cam, err = _resolve_camera_ref(ref)
             if err:
                 self._json(404, {"error": err}); return
+            camera_count = len(inventory_cameras())
             if method == "GET":
-                ctrl = camera_controls(cam)
+                ctrl = camera_controls(cam, camera_count=camera_count)
                 ctrl["layers"]  # noqa
                 self._json(200, ctrl, head=head); return
             if method == "POST":
@@ -2165,13 +2534,28 @@ class Handler(BaseHTTPRequestHandler):
                     values = {str(body["control"]): body.get("value")}
                 else:
                     self._json(400, {"error": "Provide control/value or values object."}); return
-                ctrl = camera_controls(cam, state)
+                ctrl = camera_controls(cam, state, camera_count=camera_count)
                 defs = {c["id"]: c for layer in ctrl["layers"] for c in layer["controls"]}
                 results = []
                 for cid, value in values.items():
                     view = defs.get(cid)
                     if view is None:
                         self._json(400, {"error": f"Unknown control: {cid}"}); return
+                    if cid == "resolution":
+                        try:
+                            result = set_camera_resolution(cam, value, state)
+                            results.append({
+                                "control": cid,
+                                "status": "applied",
+                                "value": result["value"],
+                                "by_path": result["by_path"],
+                                "restart": result["restart"],
+                            })
+                        except ValueError as exc:
+                            self._json(400, {"error": str(exc)}); return
+                        except Exception as exc:
+                            self._json(422, {"error": str(exc)}); return
+                        continue
                     if view.get("software"):
                         try:
                             sw = software_state(state, camera_state_key(cam)); sw[cid] = _coerce_software_value(cid, value); save_state(state)
@@ -2188,7 +2572,7 @@ class Handler(BaseHTTPRequestHandler):
                             self._json(400, {"error": str(exc)}); return
                         except Exception as exc:
                             self._json(422, {"error": str(exc)}); return
-                updated = camera_controls(cam, state)
+                updated = camera_controls(cam, state, camera_count=camera_count)
                 self._json(200, {"ok": True, "results": results, "controls": updated}); return
             self._json(405, {"error": "Method not allowed"}); return
         slot, upstream = parse_camera_path(path)

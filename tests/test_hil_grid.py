@@ -13,6 +13,23 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import hil_grid
 
+SAMPLE_FORMATS = """ioctl: VIDIOC_ENUM_FMT
+\tType: Video Capture
+
+\t[0]: 'YUYV' (YUYV 4:2:2)
+\t\tSize: Discrete 640x480
+\t\t\tInterval: Discrete 0.033s (30.000 fps)
+\t\tSize: Discrete 1920x1080
+\t\t\tInterval: Discrete 0.200s (5.000 fps)
+\t[1]: 'MJPG' (Motion-JPEG, compressed)
+\t\tSize: Discrete 1920x1080
+\t\t\tInterval: Discrete 0.100s (10.000 fps)
+\t\tSize: Discrete 640x480
+\t\t\tInterval: Discrete 0.033s (30.000 fps)
+\t\tSize: Discrete 1280x720
+\t\t\tInterval: Discrete 0.067s (15.000 fps)
+"""
+
 SAMPLE_CTLS = """User Controls
 
                      brightness 0x00980900 (int)    : min=0 max=100 step=1 default=50 value=60
@@ -101,6 +118,53 @@ class HilGridTests(unittest.TestCase):
         role = hil_grid._control_view(hil_grid.CONTROL_DEFS["stereo_role"], raw, "key", state, None)
         self.assertEqual(role["value"], "unassigned")
 
+    def test_parse_formats_ext_filters_active_format_and_sorts_modes(self):
+        mjpeg = hil_grid.parse_v4l2_formats_output(SAMPLE_FORMATS, "MJPEG")
+        self.assertEqual([m["resolution"] for m in mjpeg], ["640x480", "1280x720", "1920x1080"])
+        self.assertEqual([m["max_fps"] for m in mjpeg], [30, 15, 10])
+        self.assertEqual(mjpeg[2]["format"], "MJPG")
+        yuyv = hil_grid.parse_v4l2_formats_output(SAMPLE_FORMATS, "YUYV")
+        self.assertEqual([m["resolution"] for m in yuyv], ["640x480", "1920x1080"])
+        self.assertEqual([m["max_fps"] for m in yuyv], [30, 5])
+        self.assertEqual([m["resolution"] for m in hil_grid.parse_v4l2_formats_output(SAMPLE_FORMATS)],
+                         ["640x480", "1280x720", "1920x1080"])
+
+    def test_resolution_override_persists_by_path_and_validates_modes(self):
+        old = os.environ.copy()
+        tmpdir = tempfile.mkdtemp(prefix="hil-res-test-")
+        try:
+            os.environ["CAMERA_RESOLUTION_STATE_FILE"] = os.path.join(tmpdir, "resolutions.json")
+            os.environ["CALIBRATION_STATE_FILE"] = os.path.join(tmpdir, "calibration.json")
+            os.environ["V4L2_BRIDGE_URL"] = ""
+            os.environ["USTREAMER_RESOLUTION_STATE"] = os.environ["CAMERA_RESOLUTION_STATE_FILE"]
+            cam = {
+                "slot": 1, "label": "cam1", "by_path": "/dev/v4l/by-path/test-cam1",
+                "device": "/dev/video1", "format": "MJPEG", "resolution": "640x480", "fps": 10,
+                "modes": [
+                    {"resolution": "640x480", "max_fps": 30},
+                    {"resolution": "1280x720", "max_fps": 15},
+                    {"resolution": "1920x1080", "max_fps": 10},
+                ],
+            }
+            result = hil_grid.set_camera_resolution(cam, "1280x720")
+            self.assertTrue(result["restart"])
+            self.assertEqual(result["by_path"], "/dev/v4l/by-path/test-cam1")
+            with open(os.environ["CAMERA_RESOLUTION_STATE_FILE"], encoding="utf-8") as handle:
+                state = json.load(handle)
+            self.assertEqual(state["resolutions"]["/dev/v4l/by-path/test-cam1"], "1280x720")
+            self.assertEqual(hil_grid.load_resolution_overrides(), {"/dev/v4l/by-path/test-cam1": "1280x720"})
+            same = hil_grid.set_camera_resolution(cam, "1280x720")
+            self.assertFalse(same["restart"])
+            with self.assertRaises(ValueError):
+                hil_grid.set_camera_resolution(cam, "3840x2160")
+            ctrl = hil_grid.camera_controls(cam, camera_count=4)
+            resolution_control = next(c for layer in ctrl["layers"] for c in layer["controls"] if c["id"] == "resolution")
+            self.assertEqual(resolution_control["value"], "1280x720")
+            self.assertIn("USB 2.0 shared bandwidth", resolution_control["hint"] or "")
+            self.assertEqual(ctrl["supported_resolutions"], ["640x480", "1280x720", "1920x1080"])
+        finally:
+            os.environ.clear(); os.environ.update(old)
+
     def test_allowlist_rejects_bad_input_without_shell(self):
         with self.assertRaises(ValueError):
             hil_grid.write_device_control("/dev/video0; rm -rf /", "brightness", 10)
@@ -172,6 +236,12 @@ class HilGridTests(unittest.TestCase):
                 self.assertEqual(status, 200); self.assertIn("applied", reset)
                 with urllib.request.urlopen(base + "/api/calibration", timeout=3) as r:
                     cal = json.loads(r.read()); self.assertEqual(cal["version"], 1); self.assertEqual(len(cal["cameras"]), 2)
+                    self.assertEqual(cal["cameras"][0]["supported_resolutions"], ["640x480"])
+                    self.assertEqual(cal["cameras"][0]["modes"][0]["resolution"], "640x480")
+                with urllib.request.urlopen(base + "/cameras.json", timeout=3) as r:
+                    inv = json.loads(r.read())
+                    self.assertEqual(inv["cameras"][0]["supported_resolutions"], ["640x480"])
+                    self.assertEqual(inv["cameras"][0]["modes"][0]["max_fps"], 15)
                 with urllib.request.urlopen(base + "/api/calibration?download=1", timeout=3) as r:
                     self.assertIn("attachment", r.headers.get("Content-Disposition", ""))
             finally:

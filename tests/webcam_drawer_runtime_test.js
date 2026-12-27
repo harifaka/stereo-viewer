@@ -198,10 +198,38 @@ const serverState = {
         ],
       },
       { id: 2, key: 'color', name: 'Color & Image', controls: [] },
-      { id: 3, key: 'optics', name: 'Optics & Geometry', controls: [] },
+      {
+        id: 3, key: 'optics', name: 'Optics & Geometry',
+        controls: [
+          {
+            id: 'resolution', label: 'Resolution', type: 'menu', software: true,
+            value: '640x480', writable: true, supported: true, reported: true,
+            menu: [
+              { value: '640x480', label: '640x480 (30 fps max)' },
+              { value: '1280x720', label: '1280x720 (15 fps max)' },
+              { value: '1920x1080', label: '1920x1080 (5 fps max)' },
+            ],
+            hint: 'USB 2.0 shared bandwidth: with 3–4 cameras streaming, prefer 1280x720 for all four.',
+          },
+        ],
+      },
     ],
   },
 };
+
+function controlValue(controlId) {
+  for (const layer of serverState.controls.layers) {
+    for (const control of layer.controls) {
+      if (control.id === controlId) return control.value;
+    }
+  }
+  return null;
+}
+
+function stateResolution() {
+  const match = /^(\d+)x(\d+)$/.exec(String(controlValue('resolution') || '640x480'));
+  return { width: Number(match[1]), height: Number(match[2]) };
+}
 
 const postLog = [];
 
@@ -226,15 +254,25 @@ async function fakeFetch(url, options = {}) {
     const body = JSON.parse(options.body || '{}');
     const values = body.values || { [body.control]: body.value };
     postLog.push(JSON.parse(JSON.stringify(values)));
+    const results = [];
     for (const layer of serverState.controls.layers) {
       for (const control of layer.controls) {
-        if (Object.prototype.hasOwnProperty.call(values, control.id)) control.value = values[control.id];
+        if (Object.prototype.hasOwnProperty.call(values, control.id)) {
+          const previous = control.value;
+          control.value = values[control.id];
+          if (control.id === 'resolution') {
+            results.push({
+              control: 'resolution', status: 'applied', value: values[control.id],
+              restart: String(previous) !== String(values[control.id]),
+            });
+          }
+        }
       }
     }
-    return jsonResponse({ ok: true, results: [], controls: JSON.parse(JSON.stringify(serverState.controls)) });
+    return jsonResponse({ ok: true, results, controls: JSON.parse(JSON.stringify(serverState.controls)) });
   }
   if (/^\/cam\d+\/state$/.test(pathname)) {
-    return jsonResponse({ ok: true, result: { source: { online: true, captured_fps: 10, resolution: { width: 640, height: 480 } } } });
+    return jsonResponse({ ok: true, result: { source: { online: true, captured_fps: 10, resolution: stateResolution() } } });
   }
   return jsonResponse({});
 }
@@ -278,6 +316,7 @@ const exportCode = `
   getCurrentSlot: () => currentSlot,
   getBaseline: () => baselineValues,
   getPreviewStreamSlot: () => previewStreamSlot,
+  setLayer: (layer) => { activeLayer = layer; renderControls(); },
   isDirty: (id) => dirtyControls.has(id),
   getPending: (id) => pendingValues.get(id)
 };
@@ -304,6 +343,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   const baseline = api.getBaseline();
   assert.strictEqual(baseline.brightness, 50, 'baseline should snapshot brightness');
   assert.strictEqual(baseline.exposure_auto, 1, 'baseline should snapshot menu value');
+  assert.strictEqual(baseline.resolution, '640x480', 'baseline should snapshot resolution');
   assert(Object.isFrozen(baseline), 'baseline snapshot should be immutable');
 
   let slider = document.getElementById('ctl_0_brightness');
@@ -406,7 +446,59 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   await api.closeDrawer();
   assert.strictEqual(postLog.length, postsAfterRevert, 'close after revert must not send another revert');
 
-  console.log('webcam drawer runtime check OK: live preview, debounced preview, revert on close, and apply persistence');
+  // Resolution selection: live preview restart reconnect, revert on close, and Apply persistence.
+  postLog.length = 0;
+  await api.openDrawer(0);
+  assert.strictEqual(api.getBaseline().resolution, '640x480');
+  api.setLayer(3);
+  let resolutionSelect = document.getElementById('ctl_0_resolution');
+  assert(resolutionSelect, 'resolution dropdown should render in Layer 3');
+  const previewSrcBeforeResolution = previewImage.getAttribute('src');
+  resolutionSelect.focus();
+  resolutionSelect.value = '1280x720';
+  resolutionSelect.dispatch('change');
+  assert.strictEqual(status.textContent, 'Unsaved changes');
+  assert(api.isDirty('resolution'));
+  assert.strictEqual(previewImage.getAttribute('src'), previewSrcBeforeResolution, 'resolution edit must not reset preview before state confirms');
+  await wait(240);
+  assert.deepStrictEqual(postLog[postLog.length - 1], { resolution: '1280x720' });
+  assert.strictEqual(controlValue('resolution'), '1280x720');
+  await wait(380);
+  assert(previewImage.getAttribute('src').startsWith('/cam0/stream?resolution=1280x720'), 'preview should reconnect once state reports new dimensions');
+  assert.strictEqual(document.activeElement, resolutionSelect, 'resolution edit must keep focus');
+  const previewSrcAfterRestart = previewImage.getAttribute('src');
+  await api.refreshInventory();
+  await api.refreshStates();
+  await api.loadControls(false);
+  await wait(40);
+  assert.strictEqual(previewImage.getAttribute('src'), previewSrcAfterRestart, 'polls must keep restarted preview stream stable');
+  const postsBeforeResolutionClose = postLog.length;
+  await api.closeDrawer();
+  assert.strictEqual(postLog.length, postsBeforeResolutionClose + 1);
+  assert.strictEqual(postLog[postLog.length - 1].resolution, '640x480', 'close should restore baseline resolution');
+  assert.strictEqual(controlValue('resolution'), '640x480');
+  assert.strictEqual(previewImage.getAttribute('src'), null);
+
+  postLog.length = 0;
+  await api.openDrawer(0);
+  api.setLayer(3);
+  resolutionSelect = document.getElementById('ctl_0_resolution');
+  resolutionSelect.focus();
+  resolutionSelect.value = '1920x1080';
+  resolutionSelect.dispatch('change');
+  await wait(240);
+  await wait(380);
+  assert(previewImage.getAttribute('src').startsWith('/cam0/stream?resolution=1920x1080'));
+  await api.applyControls();
+  assert.strictEqual(status.textContent, 'Saved');
+  assert.strictEqual(api.getBaseline().resolution, '1920x1080');
+  assert.strictEqual(controlValue('resolution'), '1920x1080');
+  const postsBeforeAppliedResolutionClose = postLog.length;
+  await api.closeDrawer();
+  assert.strictEqual(postLog.length, postsBeforeAppliedResolutionClose, 'close after applied resolution must not revert');
+  assert.strictEqual(controlValue('resolution'), '1920x1080');
+
+  console.log('webcam drawer runtime check OK: live preview, debounced preview, resolution reconnect, revert on close, and apply persistence');
 })().catch(error => {
   console.error(error);
   process.exit(1);
