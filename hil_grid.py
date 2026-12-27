@@ -780,8 +780,28 @@ def _badge(cam: dict) -> str:
     return " · ".join(_esc(x) for x in (cam.get("format") or "?", f"{cam.get('fps', '?')} fps", cam.get("encoder") or "?", cam.get("resolution") or "?"))
 
 
+def _cam_slot(cam: dict, default: int = 0) -> int:
+    try:
+        return int(cam.get("slot", default))
+    except (TypeError, ValueError):
+        return default
+
+
+def card_structural_key(cam: dict) -> str:
+    return "|".join([
+        str(_cam_slot(cam)),
+        str(cam.get("by_path") or ""),
+        str(cam.get("device") or ""),
+        str(cam.get("port") or ""),
+    ])
+
+
+def inventory_structural_key(cameras: list[dict]) -> str:
+    return ";;".join(card_structural_key(cam) for cam in cameras)
+
+
 def render_card(cam: dict) -> str:
-    slot = int(cam.get("slot", 0)) if str(cam.get("slot", "0")).isdigit() else 0
+    slot = _cam_slot(cam)
     label = _esc(cam.get("label") or f"cam{slot}")
     model = _esc(cam.get("model") or "USB V4L2 Camera")
     stream_url = _esc(cam.get("stream_url") or f"/cam{slot}/stream")
@@ -792,10 +812,11 @@ def render_card(cam: dict) -> str:
     id_path = _esc(cam.get("id_path") or "none")
     device = _esc(cam.get("device") or "none")
     port = _esc(cam.get("port") or "")
-    return f'''<article class="cam-card" data-slot="{slot}" data-label="{label}">
+    key = _esc(card_structural_key(cam))
+    return f'''<article class="cam-card" data-slot="{slot}" data-label="{label}" data-card-key="{key}">
   <header class="cam-head">
-    <div class="cam-title"><span class="live-dot" data-live-dot title="stream status"></span><span class="cam-label">{label}</span><span class="model">{model}</span></div>
-    <span class="badge fmt">{_badge(cam)}</span>
+    <div class="cam-title"><span class="live-dot" data-live-dot title="stream status"></span><span class="cam-label" data-label-slot="{slot}">{label}</span><span class="model" data-model-slot="{slot}">{model}</span></div>
+    <span class="badge fmt" data-badge-slot="{slot}">{_badge(cam)}</span>
   </header>
   <div class="stream-wrap">
     <img class="cam-stream" src="{stream_url}" alt="{label} live MJPEG stream" loading="eager" data-slot="{slot}">
@@ -803,32 +824,35 @@ def render_card(cam: dict) -> str:
     <div class="stream-hud"><span>LIVE</span><span class="actual-fps" data-fps-slot="{slot}">— fps</span><span class="state-text" data-state-slot="{slot}"></span></div>
   </div>
   <div class="cam-meta">
-    <div><span class="k">USB</span> <span class="chip" title="USB bus / port">{usb_port}</span> <span class="k">by-path</span> <span class="chip path" title="{by_path}">{by_path}</span></div>
-    <div><span class="k">device</span> <code>{device}</code> · <span class="k">port</span> <code>{port}</code> · <span class="k">ID_PATH</span> <code>{id_path}</code></div>
+    <div><span class="k">USB</span> <span class="chip" data-usb-slot="{slot}" title="USB bus / port">{usb_port}</span> <span class="k">by-path</span> <span class="chip path" data-bypath-slot="{slot}" title="{by_path}">{by_path}</span></div>
+    <div><span class="k">device</span> <code data-device-slot="{slot}">{device}</code> · <span class="k">port</span> <code data-port-slot="{slot}">{port}</code> · <span class="k">ID_PATH</span> <code data-idpath-slot="{slot}">{id_path}</code></div>
   </div>
   <footer class="cam-actions">
-    <a class="btn" href="{snapshot_url}" target="_blank" rel="noopener" download="{label}.jpg">Snapshot</a>
+    <a class="btn" data-snapshot-slot="{slot}" href="{snapshot_url}" target="_blank" rel="noopener" download="{label}.jpg">Snapshot</a>
     <button class="btn" type="button" data-fullscreen="{slot}">Fullscreen</button>
+    <button class="btn" type="button" data-retry="{slot}">Retry stream</button>
     <button class="btn primary" type="button" data-settings="{slot}">Settings & calibration</button>
-    <a class="btn" href="{ui_url}" target="_blank" rel="noopener">µStreamer UI</a>
+    <a class="btn" data-ui-slot="{slot}" href="{ui_url}" target="_blank" rel="noopener">µStreamer UI</a>
   </footer>
 </article>'''
 
 
 def render_stereo_panel(cam: dict | None, slot: int, side: str) -> str:
+    missing_key = f"stereo|{slot}|{side}|missing"
     if cam is None:
-        return f'''<article class="stereo-panel missing"><header class="stereo-head"><span class="cam-label">cam{slot}</span><span class="badge">{side} · not attached</span></header><div class="stereo-empty">No camera attached in slot cam{slot}.</div></article>'''
+        return f'''<article class="stereo-panel missing" data-slot="{slot}" data-side="{side}" data-card-key="{_esc(missing_key)}"><header class="stereo-head"><span class="cam-label" data-stereo-label-slot="{slot}">cam{slot}</span><span class="badge" data-stereo-badge-slot="{slot}">{side} · not attached</span></header><div class="stereo-empty">No camera attached in slot cam{slot}.</div></article>'''
     label = _esc(cam.get("label") or f"cam{slot}")
     model = _esc(cam.get("model") or "USB V4L2 Camera")
     stream_url = _esc(cam.get("stream_url") or f"/cam{slot}/stream")
     ui_url = _esc(cam.get("ui_url") or f"/cam{slot}/")
     by_path = _esc(cam.get("by_path") or "none")
     usb_port = _esc(cam.get("usb_port") or "none")
-    return f'''<article class="stereo-panel" data-slot="{slot}">
-  <header class="stereo-head"><div class="cam-title"><span class="live-dot"></span><span class="cam-label">{label}</span><span class="model">{model}</span></div><span class="badge">{side} · {_badge(cam)}</span></header>
-  <div class="stream-wrap stereo-wrap"><img data-stream="{stream_url}" alt="{label} live stereo stream" loading="lazy"><div class="overlay" aria-hidden="true"><span class="ov-thirds"></span><span class="ov-cross"></span><span class="ov-horizon"></span></div></div>
-  <div class="cam-meta"><div><span class="k">USB</span> <span class="chip">{usb_port}</span> <span class="k">by-path</span> <span class="chip path">{by_path}</span></div></div>
-  <footer class="cam-actions"><a class="btn" href="{ui_url}" target="_blank" rel="noopener">µStreamer UI</a></footer>
+    key = _esc(f"stereo|{slot}|{side}|{card_structural_key(cam)}")
+    return f'''<article class="stereo-panel" data-slot="{slot}" data-side="{side}" data-card-key="{key}">
+  <header class="stereo-head"><div class="cam-title"><span class="live-dot"></span><span class="cam-label" data-stereo-label-slot="{slot}">{label}</span><span class="model" data-stereo-model-slot="{slot}">{model}</span></div><span class="badge" data-stereo-badge-slot="{slot}">{side} · {_badge(cam)}</span></header>
+  <div class="stream-wrap stereo-wrap"><img class="stereo-stream" data-stream="{stream_url}" alt="{label} live stereo stream" loading="lazy"><div class="overlay" aria-hidden="true"><span class="ov-thirds"></span><span class="ov-cross"></span><span class="ov-horizon"></span></div></div>
+  <div class="cam-meta"><div><span class="k">USB</span> <span class="chip" data-stereo-usb-slot="{slot}">{usb_port}</span> <span class="k">by-path</span> <span class="chip path" data-stereo-bypath-slot="{slot}">{by_path}</span></div></div>
+  <footer class="cam-actions"><a class="btn" data-stereo-ui-slot="{slot}" href="{ui_url}" target="_blank" rel="noopener">µStreamer UI</a></footer>
 </article>'''
 
 
@@ -845,7 +869,7 @@ PAGE_TEMPLATE = '''<!doctype html>
   body { background:radial-gradient(1200px 600px at 75% -10%, #142133 0%, transparent 55%), var(--bg); color:var(--text); font-family:Inter,system-ui,-apple-system,Segoe UI,Roboto,sans-serif; font-size:14px; }
   a { color:var(--accent); text-decoration:none; }
   code { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:.76rem; }
-  .topbar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; padding:14px 20px; border-bottom:1px solid var(--border); background:rgba(10,14,20,.92); position:sticky; top:0; z-index:30; backdrop-filter:blur(8px); }
+  .topbar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; padding:14px 20px; border-bottom:1px solid var(--border); background:rgba(10,14,20,.97); position:sticky; top:0; z-index:30; }
   .brand { display:flex; align-items:center; gap:12px; min-width:0; }
   .brand-mark { width:38px; height:38px; border-radius:10px; background:linear-gradient(135deg,#1b5fa8,#7c4dff); display:grid; place-items:center; font-weight:800; letter-spacing:-.04em; box-shadow:0 0 0 1px #3a4d66 inset; }
   .brand h1 { margin:0; font-size:1.08rem; letter-spacing:.02em; }
@@ -855,9 +879,8 @@ PAGE_TEMPLATE = '''<!doctype html>
   .pill strong { color:var(--text); font-weight:600; }
   .live-pill { display:inline-flex; align-items:center; gap:6px; }
   .live-dot { width:9px; height:9px; border-radius:50%; background:var(--muted); display:inline-block; flex:0 0 auto; }
-  .live-dot.online { background:var(--green); box-shadow:0 0 0 3px rgba(71,224,139,.16); animation:pulse 1.8s ease-in-out infinite; }
+  .live-dot.online { background:var(--green); box-shadow:0 0 0 3px rgba(71,224,139,.16); }
   .live-dot.offline { background:var(--red); box-shadow:0 0 0 3px rgba(255,93,108,.14); }
-  @keyframes pulse { 50% { box-shadow:0 0 0 6px rgba(71,224,139,0); } }
   select, input[type="text"], button, .btn { font:inherit; }
   select { background:#0f141c; color:var(--text); border:1px solid var(--border); border-radius:8px; padding:6px 8px; }
   .btn { display:inline-flex; align-items:center; justify-content:center; gap:5px; padding:7px 10px; border-radius:8px; border:1px solid var(--border); background:#141b25; color:var(--text); cursor:pointer; font-size:.78rem; line-height:1.1; white-space:nowrap; }
@@ -881,7 +904,7 @@ PAGE_TEMPLATE = '''<!doctype html>
   .model { color:#b8d8fa; font-size:.78rem; }
   .badge { background:#142334; color:#bfdcff; border:1px solid #2a4562; border-radius:999px; padding:3px 8px; font-size:.72rem; white-space:nowrap; }
   .stream-wrap { position:relative; background:#000; aspect-ratio:4/3; display:flex; align-items:center; justify-content:center; overflow:hidden; }
-  .stream-wrap img { width:100%; height:100%; object-fit:contain; display:block; }
+  .stream-wrap img { width:100%; height:100%; object-fit:contain; display:block; transform:translateZ(0); }
   .stream-hud { position:absolute; left:8px; right:8px; bottom:8px; display:flex; align-items:center; justify-content:space-between; gap:8px; pointer-events:none; }
   .stream-hud span { background:rgba(7,10,14,.72); border:1px solid rgba(255,255,255,.12); color:#dce8f6; border-radius:6px; padding:3px 7px; font-size:.7rem; font-family:ui-monospace,monospace; }
   .overlay { position:absolute; inset:0; pointer-events:none; display:none; }
@@ -902,7 +925,7 @@ PAGE_TEMPLATE = '''<!doctype html>
   .chip.path { display:inline-block; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; vertical-align:bottom; }
   .cam-actions { display:flex; gap:6px; flex-wrap:wrap; padding:9px 12px; border-top:1px solid var(--border); }
   .empty, .stereo-empty { color:var(--muted); padding:24px; border:1px dashed var(--border); border-radius:12px; }
-  .drawer-backdrop { position:fixed; inset:0; background:rgba(3,6,10,.62); backdrop-filter:blur(2px); z-index:60; display:none; }
+  .drawer-backdrop { position:fixed; inset:0; background:rgba(3,6,10,.78); z-index:60; display:none; }
   .drawer-backdrop.open { display:block; }
   .drawer { position:fixed; top:0; right:0; bottom:0; width:min(560px, 100vw); background:#0d1219; border-left:1px solid var(--border); z-index:61; display:flex; flex-direction:column; transform:translateX(105%); transition:transform .18s ease; box-shadow:-24px 0 60px rgba(0,0,0,.45); }
   .drawer.open { transform:translateX(0); }
@@ -974,11 +997,15 @@ PAGE_TEMPLATE = '''<!doctype html>
 </aside>
 <script>
 const initialSig = __SIG__;
+const initialCameras = __CAMERAS__;
 const serverDefaultMode = __MODE__;
+let currentInventoryCameras = Array.isArray(initialCameras) ? initialCameras : [];
+let currentStructuralKey = initialSig;
 let currentSlot = null;
 let currentControls = null;
 let activeLayer = 1;
 let lastMode = 'grid';
+const retryTimers = new Map();
 const drawer = document.getElementById('settingsDrawer');
 const backdrop = document.getElementById('drawerBackdrop');
 const overlayMode = document.getElementById('overlayMode');
@@ -996,10 +1023,25 @@ function setMode(mode) {
 }
 document.querySelectorAll('.mode-tab').forEach(b => b.addEventListener('click', () => setMode(b.dataset.mode)));
 if (serverDefaultMode === 'stereo' || new URL(location.href).searchParams.get('mode') === 'stereo') setMode('stereo');
-document.querySelectorAll('[data-fullscreen]').forEach(btn => btn.addEventListener('click', async () => {
-  const card = btn.closest('.cam-card'); const view = card?.querySelector('.stream-wrap'); if (!view) return;
-  try { if (document.fullscreenElement === view) await document.exitFullscreen(); else await view.requestFullscreen(); } catch (e) {}
-}));
+document.addEventListener('click', async event => {
+  const fullscreenButton = event.target.closest('[data-fullscreen]');
+  if (fullscreenButton) {
+    const card = fullscreenButton.closest('.cam-card'); const view = card?.querySelector('.stream-wrap'); if (!view) return;
+    try { if (document.fullscreenElement === view) await document.exitFullscreen(); else await view.requestFullscreen(); } catch (e) {}
+    return;
+  }
+  const settingsButton = event.target.closest('[data-settings]');
+  if (settingsButton) { openDrawer(Number(settingsButton.dataset.settings)); return; }
+  const retryButton = event.target.closest('[data-retry]');
+  if (retryButton) {
+    const card = retryButton.closest('.cam-card'); const slot = card?.dataset.slot;
+    const cam = currentInventoryCameras.find(item => String(camSlot(item)) === String(slot));
+    const img = card?.querySelector('img.cam-stream');
+    if (!cam || !img) return;
+    clearRetry(cardStructuralKey(cam));
+    img.src = streamUrlWithToken(cam);
+  }
+});
 function escHtml(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function openDrawer(slot) {
   currentSlot = slot; activeLayer = 1; drawer.classList.add('open'); backdrop.classList.add('open');
@@ -1144,16 +1186,234 @@ async function renderCalibrationTab() {
     catch (e) { st.className='status-note error'; st.textContent = e.message; }
   });
 }
-document.querySelectorAll('[data-settings]').forEach(btn => btn.addEventListener('click', () => openDrawer(Number(btn.dataset.settings))));
+function camSlot(cam) {
+  const value = Number(cam?.slot ?? 0);
+  return Number.isFinite(value) ? value : 0;
+}
+function cardStructuralKey(cam) {
+  return [String(camSlot(cam)), String(cam?.by_path || ''), String(cam?.device || ''), String(cam?.port || '')].join('|');
+}
+function inventoryStructuralKey(cameras) {
+  return (cameras || []).map(cardStructuralKey).join(';;');
+}
+function streamUrlFor(cam) {
+  return cam?.stream_url || `/cam${camSlot(cam)}/stream`;
+}
+function streamUrlWithToken(cam) {
+  const base = streamUrlFor(cam);
+  return base + (base.includes('?') ? '&' : '?') + 'retry=' + Date.now();
+}
+function clearRetry(key) {
+  if (retryTimers.has(key)) { clearTimeout(retryTimers.get(key)); retryTimers.delete(key); }
+}
+function scheduleStreamRetry(cam, img) {
+  const key = cardStructuralKey(cam);
+  if (retryTimers.has(key)) return;
+  const timer = setTimeout(() => {
+    retryTimers.delete(key);
+    if (img && img.isConnected) img.src = streamUrlWithToken(cam);
+  }, 2000);
+  retryTimers.set(key, timer);
+}
+function badgeText(cam) {
+  return [cam.format || '?', `${cam.fps ?? '?'} fps`, cam.encoder || '?', cam.resolution || '?'].join(' · ');
+}
+function setText(root, selector, text) {
+  const node = root?.querySelector(selector);
+  if (node && node.textContent !== String(text)) node.textContent = String(text);
+}
+function setAttr(root, selector, name, value) {
+  const node = root?.querySelector(selector);
+  if (node && node.getAttribute(name) !== String(value)) node.setAttribute(name, String(value));
+}
+function buildCardElement(cam) {
+  const slot = camSlot(cam);
+  const label = cam.label || `cam${slot}`;
+  const card = document.createElement('article');
+  card.className = 'cam-card';
+  card.dataset.slot = String(slot);
+  card.dataset.label = label;
+  card.dataset.cardKey = cardStructuralKey(cam);
+
+  const header = document.createElement('header'); header.className = 'cam-head';
+  const title = document.createElement('div'); title.className = 'cam-title';
+  const dot = document.createElement('span'); dot.className = 'live-dot'; dot.dataset.liveDot = ''; dot.title = 'stream status';
+  const camLabel = document.createElement('span'); camLabel.className = 'cam-label'; camLabel.dataset.labelSlot = String(slot); camLabel.textContent = label;
+  const model = document.createElement('span'); model.className = 'model'; model.dataset.modelSlot = String(slot); model.textContent = cam.model || 'USB V4L2 Camera';
+  title.append(dot, camLabel, model);
+  const badge = document.createElement('span'); badge.className = 'badge fmt'; badge.dataset.badgeSlot = String(slot); badge.textContent = badgeText(cam);
+  header.append(title, badge);
+
+  const streamWrap = document.createElement('div'); streamWrap.className = 'stream-wrap';
+  const img = document.createElement('img'); img.className = 'cam-stream'; img.src = streamUrlFor(cam); img.alt = `${label} live MJPEG stream`; img.loading = 'eager'; img.dataset.slot = String(slot);
+  img.addEventListener('error', () => scheduleStreamRetry(cam, img));
+  img.dataset.retryBound = '1';
+  const overlay = document.createElement('div'); overlay.className = 'overlay'; overlay.setAttribute('aria-hidden', 'true');
+  ['ov-thirds', 'ov-cross', 'ov-horizon'].forEach(cls => { const span = document.createElement('span'); span.className = cls; overlay.append(span); });
+  const hud = document.createElement('div'); hud.className = 'stream-hud';
+  const liveText = document.createElement('span'); liveText.textContent = 'LIVE';
+  const fpsEl = document.createElement('span'); fpsEl.className = 'actual-fps'; fpsEl.dataset.fpsSlot = String(slot); fpsEl.textContent = '— fps';
+  const stateEl = document.createElement('span'); stateEl.className = 'state-text'; stateEl.dataset.stateSlot = String(slot);
+  hud.append(liveText, fpsEl, stateEl);
+  streamWrap.append(img, overlay, hud);
+
+  const meta = document.createElement('div'); meta.className = 'cam-meta';
+  const metaRow1 = document.createElement('div');
+  const appendMetaChip = (parent, kind, cls, dataAttr, value, title) => {
+    const k = document.createElement('span'); k.className = 'k'; k.textContent = kind;
+    const chip = document.createElement('span'); chip.className = `chip ${cls}`.trim(); chip.dataset[dataAttr] = String(slot); chip.textContent = value;
+    if (title) chip.title = title;
+    parent.append(k, document.createTextNode(' '), chip, document.createTextNode(' '));
+  };
+  appendMetaChip(metaRow1, 'USB', '', 'usbSlot', cam.usb_port || 'none', 'USB bus / port');
+  appendMetaChip(metaRow1, 'by-path', 'path', 'bypathSlot', cam.by_path || 'none', cam.by_path || 'none');
+  const metaRow2 = document.createElement('div');
+  const appendMetaCode = (labelText, dataAttr, value) => {
+    const k = document.createElement('span'); k.className = 'k'; k.textContent = labelText;
+    const code = document.createElement('code'); code.dataset[dataAttr] = String(slot); code.textContent = value;
+    metaRow2.append(k, document.createTextNode(' '), code, document.createTextNode(' '));
+  };
+  appendMetaCode('device', 'deviceSlot', cam.device || 'none');
+  metaRow2.append(document.createTextNode('· '));
+  appendMetaCode('port', 'portSlot', String(cam.port ?? ''));
+  metaRow2.append(document.createTextNode('· '));
+  appendMetaCode('ID_PATH', 'idpathSlot', cam.id_path || 'none');
+  meta.append(metaRow1, metaRow2);
+
+  const footer = document.createElement('footer'); footer.className = 'cam-actions';
+  const snapshot = document.createElement('a'); snapshot.className = 'btn'; snapshot.dataset.snapshotSlot = String(slot); snapshot.href = `/cam${slot}/snapshot`; snapshot.target = '_blank'; snapshot.rel = 'noopener'; snapshot.download = `${label}.jpg`; snapshot.textContent = 'Snapshot';
+  const fullscreen = document.createElement('button'); fullscreen.className = 'btn'; fullscreen.type = 'button'; fullscreen.dataset.fullscreen = String(slot); fullscreen.textContent = 'Fullscreen';
+  const retry = document.createElement('button'); retry.className = 'btn'; retry.type = 'button'; retry.dataset.retry = String(slot); retry.textContent = 'Retry stream';
+  const settings = document.createElement('button'); settings.className = 'btn primary'; settings.type = 'button'; settings.dataset.settings = String(slot); settings.textContent = 'Settings & calibration';
+  const ui = document.createElement('a'); ui.className = 'btn'; ui.dataset.uiSlot = String(slot); ui.href = cam.ui_url || `/cam${slot}/`; ui.target = '_blank'; ui.rel = 'noopener'; ui.textContent = 'µStreamer UI';
+  footer.append(snapshot, fullscreen, retry, settings, ui);
+
+  card.append(header, streamWrap, meta, footer);
+  return card;
+}
+function patchCardElement(card, cam) {
+  const slot = camSlot(cam);
+  const label = cam.label || `cam${slot}`;
+  card.dataset.slot = String(slot);
+  card.dataset.label = label;
+  setText(card, `[data-label-slot="${slot}"]`, label);
+  setText(card, `[data-model-slot="${slot}"]`, cam.model || 'USB V4L2 Camera');
+  setText(card, `[data-badge-slot="${slot}"]`, badgeText(cam));
+  setText(card, `[data-usb-slot="${slot}"]`, cam.usb_port || 'none');
+  const byPath = cam.by_path || 'none';
+  setText(card, `[data-bypath-slot="${slot}"]`, byPath);
+  setAttr(card, `[data-bypath-slot="${slot}"]`, 'title', byPath);
+  setText(card, `[data-device-slot="${slot}"]`, cam.device || 'none');
+  setText(card, `[data-port-slot="${slot}"]`, String(cam.port ?? ''));
+  setText(card, `[data-idpath-slot="${slot}"]`, cam.id_path || 'none');
+  const img = card.querySelector('img.cam-stream');
+  if (img && img.alt !== `${label} live MJPEG stream`) img.alt = `${label} live MJPEG stream`;
+  const snapshot = card.querySelector(`[data-snapshot-slot="${slot}"]`);
+  if (snapshot) { snapshot.href = `/cam${slot}/snapshot`; snapshot.download = `${label}.jpg`; }
+  const ui = card.querySelector(`[data-ui-slot="${slot}"]`);
+  if (ui) ui.href = cam.ui_url || `/cam${slot}/`;
+}
+function reconcileCards(cameras) {
+  const grid = document.getElementById('gridView');
+  if (!grid) return;
+  const desired = new Map(cameras.map(cam => [cardStructuralKey(cam), cam]));
+  [...grid.querySelectorAll('.cam-card[data-card-key]')].forEach(card => {
+    if (!desired.has(card.dataset.cardKey)) { clearRetry(card.dataset.cardKey); card.remove(); }
+  });
+  let empty = grid.querySelector('.empty');
+  if (cameras.length && empty) empty.remove();
+  if (!cameras.length && !empty) {
+    empty = document.createElement('p'); empty.className = 'empty';
+    empty.textContent = 'No active cameras reported by the backend inventory. Waiting for the HIL hardware service…';
+    grid.append(empty);
+  }
+  const existingByKey = new Map();
+  grid.querySelectorAll('.cam-card[data-card-key]').forEach(card => existingByKey.set(card.dataset.cardKey, card));
+  cameras.forEach((cam, index) => {
+    const key = cardStructuralKey(cam);
+    let card = existingByKey.get(key);
+    if (!card) {
+      card = buildCardElement(cam);
+      existingByKey.set(key, card);
+    } else {
+      patchCardElement(card, cam);
+    }
+    const current = grid.children[index];
+    if (current !== card) grid.insertBefore(card, current || null);
+  });
+}
+function patchStereoText(cameras) {
+  const bySlot = new Map(cameras.map(cam => [camSlot(cam), cam]));
+  [0, 1].forEach(slot => {
+    const side = slot === 0 ? 'LEFT' : 'RIGHT';
+    const cam = bySlot.get(slot);
+    const panel = document.querySelector(`.stereo-panel[data-slot="${slot}"]`);
+    if (!panel) return;
+    if (!cam) {
+      const key = `stereo|${slot}|${side}|missing`;
+      if (panel.dataset.cardKey !== key) {
+        const replacement = document.createElement('article'); replacement.className = 'stereo-panel missing'; replacement.dataset.slot = String(slot); replacement.dataset.side = side; replacement.dataset.cardKey = key;
+        const replacementHeader = document.createElement('header'); replacementHeader.className = 'stereo-head';
+        const replacementLabel = document.createElement('span'); replacementLabel.className = 'cam-label'; replacementLabel.dataset.stereoLabelSlot = String(slot); replacementLabel.textContent = `cam${slot}`;
+        const replacementBadge = document.createElement('span'); replacementBadge.className = 'badge'; replacementBadge.dataset.stereoBadgeSlot = String(slot); replacementBadge.textContent = `${side} · not attached`;
+        replacementHeader.append(replacementLabel, replacementBadge);
+        const replacementEmpty = document.createElement('div'); replacementEmpty.className = 'stereo-empty'; replacementEmpty.textContent = `No camera attached in slot cam${slot}.`;
+        replacement.append(replacementHeader, replacementEmpty);
+        panel.replaceWith(replacement);
+      }
+      return;
+    }
+    const key = `stereo|${slot}|${side}|${cardStructuralKey(cam)}`;
+    if (panel.dataset.cardKey !== key) {
+      panel.dataset.cardKey = key;
+      panel.classList.remove('missing');
+      setText(panel, `[data-stereo-label-slot="${slot}"]`, cam.label || `cam${slot}`);
+      setText(panel, `[data-stereo-model-slot="${slot}"]`, cam.model || 'USB V4L2 Camera');
+      setText(panel, `[data-stereo-badge-slot="${slot}"]`, `${side} · ${badgeText(cam)}`);
+      setText(panel, `[data-stereo-usb-slot="${slot}"]`, cam.usb_port || 'none');
+      setText(panel, `[data-stereo-bypath-slot="${slot}"]`, cam.by_path || 'none');
+      const img = panel.querySelector('img.stereo-stream');
+      if (img) {
+        const nextSrc = streamUrlFor(cam);
+        if (img.dataset.stream !== nextSrc) img.dataset.stream = nextSrc;
+        if (lastMode === 'stereo' && img.getAttribute('src') !== nextSrc) img.setAttribute('src', nextSrc);
+        img.alt = `${cam.label || `cam${slot}`} live stereo stream`;
+      }
+      const ui = panel.querySelector(`[data-stereo-ui-slot="${slot}"]`);
+      if (ui) ui.href = cam.ui_url || `/cam${slot}/`;
+    } else {
+      setText(panel, `[data-stereo-label-slot="${slot}"]`, cam.label || `cam${slot}`);
+      setText(panel, `[data-stereo-model-slot="${slot}"]`, cam.model || 'USB V4L2 Camera');
+      setText(panel, `[data-stereo-badge-slot="${slot}"]`, `${side} · ${badgeText(cam)}`);
+      setText(panel, `[data-stereo-usb-slot="${slot}"]`, cam.usb_port || 'none');
+      setText(panel, `[data-stereo-bypath-slot="${slot}"]`, cam.by_path || 'none');
+      const ui = panel.querySelector(`[data-stereo-ui-slot="${slot}"]`);
+      if (ui) ui.href = cam.ui_url || `/cam${slot}/`;
+    }
+  });
+}
 async function refreshInventory() {
   try {
     const res = await fetch('/cameras.json', {cache:'no-store'});
     if (!res.ok) return;
     const inv = await res.json();
-    const sig = JSON.stringify(inv.cameras || []);
-    if (sig !== initialSig) { location.reload(); return; }
+    const cameras = Array.isArray(inv.cameras) ? inv.cameras : [];
+    currentInventoryCameras = cameras;
+    const nextKey = inventoryStructuralKey(cameras);
+    if (nextKey !== currentStructuralKey) {
+      reconcileCards(cameras);
+      patchStereoText(cameras);
+      currentStructuralKey = nextKey;
+    } else {
+      const byKey = new Map(cameras.map(cam => [cardStructuralKey(cam), cam]));
+      document.querySelectorAll('#gridView .cam-card[data-card-key]').forEach(card => {
+        const cam = byKey.get(card.dataset.cardKey);
+        if (cam) patchCardElement(card, cam);
+      });
+      patchStereoText(cameras);
+    }
     const pill = document.getElementById('inventoryPill');
-    if (pill) pill.textContent = `${inv.count ?? (inv.cameras||[]).length} cam · ${inv.fps_tier || 'none'} · ${inv.fps || 0} fps`;
+    if (pill) pill.textContent = `${inv.count ?? cameras.length} cam · ${inv.fps_tier || 'none'} · ${inv.fps || 0} fps`;
     const up = document.getElementById('updatedPill'); if (up) up.textContent = 'updated ' + (inv.updated_at || '—');
   } catch (e) {}
 }
@@ -1178,6 +1438,18 @@ async function refreshStates() {
   const gd = document.getElementById('globalLiveDot'), gs = document.getElementById('globalStatus');
   if (gd && gs) { gd.classList.toggle('online', anyOnline); gd.classList.toggle('offline', anyKnown && !anyOnline); gs.textContent = anyOnline ? 'live' : 'no signal'; }
 }
+function bindExistingRetries() {
+  document.querySelectorAll('#gridView .cam-card').forEach(card => {
+    const img = card.querySelector('img.cam-stream');
+    if (!img || img.dataset.retryBound === '1') return;
+    img.dataset.retryBound = '1';
+    img.addEventListener('error', () => {
+      const cam = currentInventoryCameras.find(item => String(camSlot(item)) === String(card.dataset.slot));
+      if (cam) scheduleStreamRetry(cam, img);
+    });
+  });
+}
+bindExistingRetries();
 refreshStates(); setInterval(refreshStates, 3000);
 </script>
 </body>
@@ -1192,7 +1464,7 @@ def render_page(inventory: dict, default_mode: str = "grid") -> str:
         cards = '<p class="empty">No active cameras reported by the backend inventory. Waiting for the HIL hardware service…</p>'
     by_slot = {int(c.get("slot", i)) if str(c.get("slot", i)).isdigit() else i: c for i, c in enumerate(cameras)}
     stereo_html = render_stereo_panel(by_slot.get(0), 0, "LEFT") + "\n" + render_stereo_panel(by_slot.get(1), 1, "RIGHT")
-    initial_sig = json.dumps(raw_cameras, sort_keys=True)
+    initial_sig = inventory_structural_key(raw_cameras)
     return (PAGE_TEMPLATE
             .replace("__CARDS__", cards)
             .replace("__STEREO__", stereo_html)
@@ -1201,7 +1473,8 @@ def render_page(inventory: dict, default_mode: str = "grid") -> str:
             .replace("__FPS__", _esc(inventory.get("fps") or 0))
             .replace("__UPDATED__", _esc(inventory.get("updated_at") or "—"))
             .replace("__MODE__", json.dumps("stereo" if default_mode == "stereo" else "grid"))
-            .replace("__SIG__", json.dumps(initial_sig).replace("</", "<\\/")))
+            .replace("__SIG__", json.dumps(initial_sig).replace("</", "<\\/"))
+            .replace("__CAMERAS__", json.dumps(raw_cameras, sort_keys=True).replace("</", "<\\/")))
 
 
 # ---------------------------------------------------------------------------

@@ -179,5 +179,39 @@ class HilGridTests(unittest.TestCase):
             os.environ.clear(); os.environ.update(old)
 
 
+    def test_render_page_uses_structural_keys_and_in_place_updates(self):
+        cam = {
+            "slot": 0, "label": "cam0", "by_path": "/dev/v4l/by-path/pci-a", "usb_port": "1-1",
+            "id_path": "pci-a", "device": "/dev/video0", "port": 8080,
+            "format": "MJPEG", "encoder": "HW", "fps": 15, "resolution": "640x480",
+            "stream_url": "/cam0/stream", "ui_url": "/cam0/",
+        }
+        other = {
+            **cam, "slot": 1, "label": "cam1", "by_path": "/dev/v4l/by-path/pci-b",
+            "usb_port": "1-2", "device": "/dev/video1", "port": 8081, "stream_url": "/cam1/stream", "ui_url": "/cam1/",
+        }
+        self.assertEqual(hil_grid.card_structural_key(cam), "0|/dev/v4l/by-path/pci-a|/dev/video0|8080")
+        self.assertNotEqual(hil_grid.card_structural_key(cam), hil_grid.card_structural_key(other))
+        page = hil_grid.render_page({"updated_at": "now", "count": 2, "fps": 15, "fps_tier": "dual", "cameras": [cam, other]})
+        for token in (
+            'data-card-key="0|/dev/v4l/by-path/pci-a|/dev/video0|8080"',
+            'data-badge-slot="0"',
+            'data-model-slot="0"',
+            'data-retry="0"',
+            'function cardStructuralKey',
+            'function reconcileCards',
+            'function scheduleStreamRetry',
+            'streamUrlWithToken',
+            'translateZ(0)',
+        ):
+            self.assertIn(token, page)
+        for forbidden in ("location.reload", "backdrop-filter", "initialSig) { location.reload"):
+            self.assertNotIn(forbidden, page)
+        # Polling must not touch <img src> directly without a retry/error path.
+        refresh_block = page[page.index("async function refreshInventory"):page.index("setInterval(refreshInventory")]
+        self.assertNotIn("innerHTML", refresh_block)
+        self.assertNotIn(".src =", refresh_block.replace("img.src = streamUrlWithToken(cam)", ""))
+
+
 if __name__ == "__main__":
     unittest.main()
