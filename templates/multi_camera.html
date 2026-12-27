@@ -23,8 +23,10 @@
         .camera-state { flex: none; max-width: 60%; padding: 3px 9px; overflow: hidden; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: 10px; font-weight: 650; letter-spacing: .5px; text-overflow: ellipsis; text-transform: uppercase; white-space: nowrap; }
         .camera-card[data-live="true"] .camera-state { border-color: #c7f36b55; color: var(--accent); background: var(--accent-soft); }
         .feed { position: relative; display: grid; min-height: 0; flex: 1; place-items: center; overflow: hidden; background-color: #0d100e; background-image: radial-gradient(#ffffff0a 1px, transparent 1px); background-size: 18px 18px; }
-        .feed img, .feed video { display: block; width: 100%; height: 100%; object-fit: contain; }
+        .feed img, .feed video { display: block; width: 100%; height: 100%; object-fit: contain; transform: translateZ(0); }
         .feed img[hidden], .feed video[hidden] { display: none; }
+        .camera-meta { flex: none; padding: 0 14px 10px; color: var(--muted); font-size: 11px; line-height: 1.35; overflow-wrap: anywhere; }
+        .camera-meta:empty { display: none; }
         .placeholder { display: grid; justify-items: center; gap: 6px; padding: 12px; color: var(--subtle); text-align: center; }
         .placeholder::before { display: block; width: 44px; height: 44px; margin-bottom: 6px; border: 1px solid var(--line-strong); border-radius: 14px; background: var(--panel-sunken) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%236f7a71' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M15 10l5-3v10l-5-3z'/%3E%3Crect x='3' y='6' width='12' height='12' rx='2'/%3E%3C/svg%3E") center / 22px no-repeat; content: ""; }
         .placeholder[hidden] { display: none; }
@@ -271,8 +273,11 @@
                 charucoNeedFrames: 'Connect at least two cameras, show them the board, then capture.',
                 pageNavigation: 'Pages', stereoPage: 'Stereo monitor', multiCameraPage: 'Multi-camera monitor',
                 disconnected: 'Disconnected', connected: 'Connected', reconnecting: 'Reconnecting', connect: 'Connect active cameras',
-                disconnect: 'Disconnect cameras', choose: 'Configure camera labels and active devices, then connect. Browser mode uses webcams on this computer; Docker mode captures server devices.',
-                awaiting: 'Awaiting camera', inactive: 'Inactive', starting: 'Starting…', error: 'Camera error',
+                disconnect: 'Disconnect cameras', choose: 'Configure camera labels and active devices, then connect. Browser mode uses webcams on this computer; Docker mode captures server devices; HIL website streams the HIL webcam layer through the server.',
+                awaiting: 'Awaiting camera', inactive: 'Inactive', offline: 'Offline', starting: 'Starting…', error: 'Camera error',
+                hilUnavailable: 'HIL website unavailable: {message}',
+                hilNoCameras: 'No live cameras were reported by the HIL website.',
+                hilMeta: '{id} · {model} · by-path {byPath} · USB {usbPort}',
                 browserPermission: 'Allow camera access in your browser, then reconnect.',
                 browserMissing: 'No browser camera is available at index {index}.',
                 tapTitle: 'TAP-Net temporal tracking', tapEnable: 'Enable live temporal point tracking',
@@ -308,8 +313,11 @@
                 charucoNeedFrames: 'Csatlakoztass legalább két kamerát, mutasd nekik a táblát, majd rögzíts nézetet.',
                 pageNavigation: 'Oldalak', stereoPage: 'Sztereó monitor', multiCameraPage: 'Többkamerás monitor',
                 disconnected: 'Leválasztva', connected: 'Csatlakoztatva', reconnecting: 'Újracsatlakozás', connect: 'Aktív kamerák csatlakoztatása',
-                disconnect: 'Kamerák leválasztása', choose: 'Állítsd be a kameracímkéket és az aktív eszközöket, majd csatlakozz. Böngésző módban az ezen a gépen lévő, Docker módban a szerver kameráit használja.',
-                awaiting: 'Várakozás a kamerára', inactive: 'Inaktív', starting: 'Indítás…', error: 'Kamerahiba',
+                disconnect: 'Kamerák leválasztása', choose: 'Állítsd be a kameracímkéket és az aktív eszközöket, majd csatlakozz. Böngésző módban az ezen a gépen lévő, Docker módban a szerver kameráit, HIL weblap módban a HIL kameraréteget használja a szerveren keresztül.',
+                awaiting: 'Várakozás a kamerára', inactive: 'Inaktív', offline: 'Offline', starting: 'Indítás…', error: 'Kamerahiba',
+                hilUnavailable: 'A HIL weblap nem érhető el: {message}',
+                hilNoCameras: 'A HIL weblap nem jelentett élő kamerát.',
+                hilMeta: '{id} · {model} · by-path {byPath} · USB {usbPort}',
                 browserPermission: 'Engedélyezd a kamerahasználatot a böngészőben, majd csatlakozz újra.',
                 browserMissing: 'Nem található böngészőkamera ezen az indexen: {index}.',
                 tapTitle: 'TAP-Net időbeli követés', tapEnable: 'Élő időbeli pontkövetés engedélyezése',
@@ -342,13 +350,25 @@
         let uploadTimer = null;
         let processingTimer = null;
         let pollTimer = null;
-        let captureSource = localStorage.getItem('stereoCameraSource') === 'docker' ? 'docker' : 'browser';
+        let hilDiscoveryTimer = null;
+        let hilStateTimer = null;
+        let hilBaseUrl = localStorage.getItem('stereoHilBaseUrl') || '';
+        let hilCameras = [];
+        let hilConfig = null;
+        let hilStructuralKey = '';
+        let captureSource = normalizeCaptureSource(localStorage.getItem('stereoCameraSource'));
         let runningSource = null;
         let browserStreams = [];
         let cameraClientId = sessionStorage.getItem('stereoCameraClientId');
         if (!cameraClientId) {
             cameraClientId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
             sessionStorage.setItem('stereoCameraClientId', cameraClientId);
+        }
+
+        function normalizeCaptureSource(value) {
+            if (value === 'docker') return 'docker';
+            if (value === 'hil' || value === 'webcam') return 'hil';
+            return 'browser';
         }
 
         function getBrowserDeviceIndices(count) {
@@ -389,6 +409,62 @@
             notice.textContent = message;
         }
 
+        function cameraStructuralKey(camera, source = captureSource) {
+            return [
+                source || '',
+                camera.slot ?? '',
+                camera.hilId || camera.hilLabel || '',
+                camera.by_path || '',
+                camera.device || '',
+                camera.port ?? '',
+                camera.usb_port || '',
+                camera.deviceIndex ?? ''
+            ].map(value => String(value)).join('|');
+        }
+
+        function formatHilMeta(camera) {
+            const parts = [];
+            if (camera.hilLabel || camera.hilId) parts.push(camera.hilLabel || camera.hilId);
+            if (camera.model) parts.push(camera.model);
+            if (camera.by_path) parts.push(`by-path ${camera.by_path}`);
+            if (camera.usb_port) parts.push(`USB ${camera.usb_port}`);
+            if (camera.resolution) parts.push(camera.resolution);
+            if (camera.fps) parts.push(`${camera.fps} fps`);
+            return parts.join(' · ');
+        }
+
+        function hilStreamUrl(camera, freshToken = false) {
+            const id = camera.hilId || camera.hilLabel || `cam${camera.deviceIndex ?? 0}`;
+            const params = new URLSearchParams();
+            if (hilBaseUrl) params.set('baseUrl', hilBaseUrl);
+            if (freshToken) params.set('start', String(Date.now()));
+            const query = params.toString();
+            return `/api/webcam/${encodeURIComponent(id)}/stream${query ? `?${query}` : ''}`;
+        }
+
+        function clearCameraRetry(item) {
+            if (item.retryTimer) window.clearTimeout(item.retryTimer);
+            item.retryTimer = null;
+        }
+
+        function scheduleHilRetry(item) {
+            if (item.retryTimer) return;
+            item.retryTimer = window.setTimeout(() => {
+                item.retryTimer = null;
+                if (!capturing || !item.active || captureSource !== 'hil') return;
+                item.image.hidden = false;
+                item.placeholder.hidden = true;
+                item.state.textContent = tr('reconnecting');
+                item.image.src = hilStreamUrl(item, true);
+            }, 2000);
+        }
+
+        function cleanupCameraItem(item) {
+            clearCameraRetry(item);
+            item.video.srcObject?.getTracks().forEach(track => track.stop());
+            item.video.srcObject = null;
+        }
+
         function createCameraCard(slot) {
             const card = document.createElement('article');
             card.className = 'camera-card';
@@ -398,7 +474,8 @@
                     <img alt="" hidden>
                     <video autoplay muted playsinline hidden></video>
                     <div class="placeholder"><strong>${tr('awaiting')}</strong><span></span></div>
-                </div>`;
+                </div>
+                <div class="camera-meta"></div>`;
             const item = {
                 card,
                 title: card.querySelector('h2'),
@@ -407,13 +484,26 @@
                 video: card.querySelector('video'),
                 placeholder: card.querySelector('.placeholder'),
                 detail: card.querySelector('.placeholder span'),
-                active: false
+                meta: card.querySelector('.camera-meta'),
+                active: false,
+                key: '',
+                retryTimer: null
             };
             item.image.addEventListener('error', () => {
                 if (!capturing || !item.active) return;
                 item.image.hidden = true;
                 item.placeholder.hidden = false;
                 item.state.textContent = tr('error');
+                item.card.removeAttribute('data-live');
+                if (captureSource === 'hil') scheduleHilRetry(item);
+            });
+            item.image.addEventListener('load', () => {
+                if (!capturing || !item.active || captureSource !== 'hil') return;
+                item.card.dataset.live = 'true';
+                item.state.textContent = tr('connected');
+                item.placeholder.hidden = true;
+                item.image.hidden = false;
+                clearCameraRetry(item);
             });
             item.video.addEventListener('loadeddata', () => {
                 if (!capturing) return;
@@ -425,48 +515,132 @@
             cameraCards.set(slot, item);
         }
 
-        function syncCameraCards(cameras) {
-            const wanted = new Set(cameras.map(camera => camera.slot));
+        function syncCameraCards(cameras, source = captureSource) {
+            const desired = new Map(cameras.map(camera => [camera.slot, camera]));
             [...cameraCards.entries()].forEach(([slot, item]) => {
-                if (!wanted.has(slot)) {
-                    item.video.srcObject?.getTracks().forEach(track => track.stop());
+                const camera = desired.get(slot);
+                const nextKey = camera ? cameraStructuralKey(camera, source) : null;
+                if (!camera || item.key !== nextKey) {
+                    cleanupCameraItem(item);
                     item.card.remove();
                     cameraCards.delete(slot);
                 }
             });
-            cameras.forEach(camera => {
-                if (!cameraCards.has(camera.slot)) createCameraCard(camera.slot);
-                grid.append(cameraCards.get(camera.slot).card);
+            cameras.forEach((camera, index) => {
+                const key = cameraStructuralKey(camera, source);
+                let item = cameraCards.get(camera.slot);
+                if (!item || item.key !== key) {
+                    item = createCameraCard(camera.slot);
+                    item.key = key;
+                    cameraCards.set(camera.slot, item);
+                }
+                const currentAtIndex = grid.children[index];
+                if (currentAtIndex !== item.card) {
+                    grid.insertBefore(item.card, currentAtIndex || null);
+                }
             });
         }
 
-        function renderCameraSettings(settings) {
-            captureSource = settings.captureSource;
-            configuredCameras = settings.cameras;
-            syncCameraCards(settings.cameras);
-            const browserIndexes = settings.browserDeviceIndices || getBrowserDeviceIndices(settings.cameras.length);
-            settings.cameras.forEach(camera => {
-                const item = cameraCards.get(camera.slot);
-                item.title.textContent = camera.label;
-                item.image.alt = camera.label;
-                item.video.setAttribute('aria-label', camera.label);
-                item.active = camera.active;
-                item.deviceIndex = captureSource === 'browser'
-                    ? browserIndexes[camera.slot - 1]
-                    : camera.deviceIndex;
-                item.card.dataset.active = String(camera.active);
-                item.detail.textContent = camera.active
-                    ? captureSource === 'docker'
-                        ? `/dev/video${camera.deviceIndex}`
-                        : `Browser camera ${camera.deviceIndex}`
-                    : tr('inactive');
-                item.state.textContent = camera.active ? tr('disconnected') : tr('inactive');
+        function applyCameraCard(camera, browserIndexes, preserveLive = false) {
+            const item = cameraCards.get(camera.slot);
+            if (!item) return;
+            item.title.textContent = camera.label;
+            item.image.alt = camera.label;
+            item.video.setAttribute('aria-label', camera.label);
+            item.active = camera.active;
+            item.hilId = camera.hilId || (captureSource === 'hil' ? `cam${camera.deviceIndex}` : null);
+            item.hilLabel = camera.hilLabel || item.hilId || '';
+            item.hilCamera = camera;
+            item.deviceIndex = captureSource === 'browser'
+                ? browserIndexes[camera.slot - 1]
+                : camera.deviceIndex;
+            item.card.dataset.active = String(camera.active);
+            item.meta.textContent = captureSource === 'hil' ? formatHilMeta(camera) : '';
+            if (camera.active) {
+                item.detail.textContent = captureSource === 'docker'
+                    ? `/dev/video${camera.deviceIndex}`
+                    : captureSource === 'hil'
+                        ? (formatHilMeta(camera) || `cam${camera.deviceIndex}`)
+                        : `Browser camera ${item.deviceIndex}`;
+            } else {
+                item.detail.textContent = tr('inactive');
+            }
+            if (!(preserveLive && item.card.dataset.live === 'true')) {
+                if (!camera.active) item.state.textContent = tr('inactive');
+                else if (captureSource === 'hil' && camera.online === false) item.state.textContent = tr('offline');
+                else item.state.textContent = tr('disconnected');
+            }
+        }
+
+        function renderCameraSettings(settings, options = {}) {
+            captureSource = normalizeCaptureSource(settings.captureSource || captureSource);
+            if (settings.hilBaseUrl !== undefined) hilBaseUrl = settings.hilBaseUrl || '';
+            configuredCameras = Array.isArray(settings.cameras) ? settings.cameras : [];
+            syncCameraCards(configuredCameras, captureSource);
+            const browserIndexes = settings.browserDeviceIndices || getBrowserDeviceIndices(configuredCameras.length);
+            configuredCameras.forEach(camera => {
+                applyCameraCard(camera, browserIndexes, Boolean(options.preserveLive));
             });
             toggleButton.textContent = tr(capturing ? 'disconnect' : 'connect');
             fillSlotSelects();
         }
 
+        function hilSettingsFromConfig(result) {
+            const cameras = (result.cameras || []).slice(0, 16).map((camera, index) => {
+                const slot = index + 1;
+                const match = String(camera.id || camera.label || '').match(/^cam(\d+)$/);
+                const deviceIndex = match && Number(match[1]) <= 31 ? Number(match[1]) : index;
+                return {
+                    slot,
+                    label: `Camera ${slot}`,
+                    deviceIndex,
+                    active: camera.online !== false,
+                    hilId: camera.id || camera.label || `cam${deviceIndex}`,
+                    hilLabel: camera.label || camera.id || `cam${deviceIndex}`,
+                    model: camera.model || '',
+                    by_path: camera.by_path || '',
+                    usb_port: camera.usb_port || '',
+                    device: camera.device || '',
+                    port: camera.port || '',
+                    format: camera.format || '',
+                    encoder: camera.encoder || '',
+                    fps: camera.fps || 0,
+                    resolution: camera.resolution || '',
+                    online: camera.online !== false
+                };
+            });
+            return { captureSource: 'hil', cameras, hilBaseUrl };
+        }
+
+        async function fetchHilConfig() {
+            const query = hilBaseUrl ? `?baseUrl=${encodeURIComponent(hilBaseUrl)}` : '';
+            const response = await fetch(`/api/webcam/config${query}`, { cache: 'no-store' });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error || 'Request failed.');
+            if (result.error && !(result.cameras || []).length) throw new Error(result.error);
+            hilConfig = result;
+            hilCameras = Array.isArray(result.cameras) ? result.cameras : [];
+            return result;
+        }
+
         async function loadCameraSettings() {
+            if (captureSource === 'hil') {
+                let result;
+                try {
+                    result = await fetchHilConfig();
+                } catch (error) {
+                    renderCameraSettings({ captureSource: 'hil', cameras: [], hilBaseUrl });
+                    throw new Error(tr('hilUnavailable', { message: error.message }));
+                }
+                const settings = hilSettingsFromConfig(result);
+                if (!settings.cameras.length) {
+                    renderCameraSettings(settings);
+                    throw new Error(tr('hilNoCameras'));
+                }
+                hilStructuralKey = settings.cameras.map(camera => cameraStructuralKey(camera, 'hil')).join(';;');
+                renderCameraSettings(settings);
+                return;
+            }
             const response = await fetch('/api/camera-settings');
             const result = await response.json();
             if (!response.ok) throw new Error(result.error || 'Request failed.');
@@ -504,6 +678,72 @@
                     item.state.textContent = tr('starting');
                 }
             });
+        }
+
+        async function refreshHilMetadata() {
+            try {
+                const result = await fetchHilConfig();
+                const settings = hilSettingsFromConfig(result);
+                const nextKey = settings.cameras.map(camera => cameraStructuralKey(camera, 'hil')).join(';;');
+                const structuralChanged = nextKey !== hilStructuralKey;
+                hilStructuralKey = nextKey;
+                renderCameraSettings(settings, { preserveLive: capturing });
+                if (capturing && captureSource === 'hil' && structuralChanged) {
+                    [...cameraCards.values()].forEach(item => {
+                        if (item.active && item.hilId && !item.image.getAttribute('src')) {
+                            connectHilItem(item);
+                        }
+                    });
+                }
+            } catch (error) {
+                // Keep the current keyed cards and live streams during transient discovery errors.
+            }
+        }
+
+        async function updateHilStatus() {
+            const activeItems = [...cameraCards.values()].filter(item => item.active && item.hilId);
+            await Promise.all(activeItems.map(async item => {
+                const query = hilBaseUrl ? `?baseUrl=${encodeURIComponent(hilBaseUrl)}` : '';
+                try {
+                    const response = await fetch(
+                        `/api/webcam/${encodeURIComponent(item.hilId)}/state${query}`,
+                        { cache: 'no-store' }
+                    );
+                    if (!response.ok) throw new Error('State unavailable');
+                    const result = await response.json();
+                    const sourceState = result.result?.source || {};
+                    const online = sourceState.online !== false;
+                    if (online) {
+                        if (item.card.dataset.live === 'true' || item.image.getAttribute('src')) {
+                            item.card.dataset.live = 'true';
+                            item.state.textContent = tr('connected');
+                            item.placeholder.hidden = true;
+                        }
+                    } else {
+                        item.card.removeAttribute('data-live');
+                        item.state.textContent = tr('offline');
+                    }
+                    const resolution = sourceState.resolution;
+                    if (item.hilCamera && resolution?.width && resolution?.height) {
+                        item.hilCamera.resolution = `${resolution.width}x${resolution.height}`;
+                        item.hilCamera.fps = Math.round(Number(sourceState.captured_fps || item.hilCamera.fps || 0));
+                        item.meta.textContent = formatHilMeta(item.hilCamera);
+                    }
+                } catch (error) {
+                    item.card.removeAttribute('data-live');
+                    item.state.textContent = tr('reconnecting');
+                }
+            }));
+        }
+
+        function connectHilItem(item) {
+            if (!item.hilId) return;
+            clearCameraRetry(item);
+            item.image.hidden = false;
+            item.placeholder.hidden = true;
+            item.card.removeAttribute('data-live');
+            item.state.textContent = tr('starting');
+            item.image.src = hilStreamUrl(item, true);
         }
 
         async function connectCameras() {
@@ -551,6 +791,9 @@
                         item.state.textContent = tr('connected');
                     });
                     capturing = true;
+                } else if (captureSource === 'hil') {
+                    capturing = true;
+                    activeItems.forEach(item => connectHilItem(item));
                 } else {
                     const response = await fetch('/api/cameras/start', {
                         method: 'POST',
@@ -578,8 +821,17 @@
                         updateCameraStatus().catch(error => setStatus(error.message, 'error'));
                     }, 1000);
                     await updateCameraStatus();
+                } else if (runningSource === 'hil') {
+                    hilDiscoveryTimer = window.setInterval(() => {
+                        refreshHilMetadata().catch(() => {});
+                    }, 5000);
+                    hilStateTimer = window.setInterval(() => {
+                        updateHilStatus().catch(() => {});
+                    }, 3000);
+                    updateHilStatus().catch(() => {});
                 }
             } catch (error) {
+                capturing = false;
                 browserStreams.forEach(stream => stream.getTracks().forEach(track => track.stop()));
                 browserStreams = [];
                 cameraCards.forEach(item => { item.video.srcObject = null; });
@@ -595,7 +847,12 @@
             stopTapStream();
             window.clearInterval(pollTimer);
             pollTimer = null;
+            window.clearInterval(hilDiscoveryTimer);
+            hilDiscoveryTimer = null;
+            window.clearInterval(hilStateTimer);
+            hilStateTimer = null;
             cameraCards.forEach(item => {
+                clearCameraRetry(item);
                 item.image.removeAttribute('src');
                 item.image.hidden = true;
                 item.video.srcObject?.getTracks().forEach(track => track.stop());
@@ -632,7 +889,15 @@
         });
         document.addEventListener('camera-settings-saved', async event => {
             if (capturing) await disconnectCameras();
+            if (event.detail.hilBaseUrl !== undefined) {
+                hilBaseUrl = event.detail.hilBaseUrl || '';
+            }
             renderCameraSettings(event.detail);
+            if (captureSource === 'hil') {
+                hilStructuralKey = (event.detail.cameras || [])
+                    .map(camera => cameraStructuralKey(camera, 'hil')).join(';;');
+                refreshHilMetadata().catch(() => {});
+            }
             if (lastTapSettings) renderTapTargets(lastTapSettings);
         });
         window.addEventListener('pagehide', () => {
@@ -674,6 +939,31 @@
                 : result.message || '';
         }
 
+        function activeHilTargets() {
+            const items = [...cameraCards.values()]
+                .filter(item => item.active && item.hilId)
+                .sort((left, right) => left.slot - right.slot);
+            return {
+                slots: items.map(item => item.slot).join(','),
+                cameras: items.map(item => item.hilId).join(',')
+            };
+        }
+
+        function pipelineStreamUrl(path) {
+            const source = runningSource || captureSource;
+            const params = new URLSearchParams();
+            params.set('clientId', cameraClientId);
+            params.set('source', source);
+            if (source === 'hil') {
+                const targets = activeHilTargets();
+                if (targets.slots) params.set('slots', targets.slots);
+                if (targets.cameras) params.set('cameras', targets.cameras);
+                if (hilBaseUrl) params.set('baseUrl', hilBaseUrl);
+            }
+            params.set('t', String(Date.now()));
+            return `${path}?${params.toString()}`;
+        }
+
         function stopTapStream() {
             window.clearInterval(tapStatusTimer);
             window.clearInterval(tapUploadTimer);
@@ -688,7 +978,7 @@
             if (lastTapSettings) describeTapAvailability(lastTapSettings);
             if (!tapActive()) return;
             tapOutput.hidden = false;
-            tapOutput.src = `/api/tap/output?clientId=${encodeURIComponent(cameraClientId)}&source=${runningSource}&t=${Date.now()}`;
+            tapOutput.src = pipelineStreamUrl('/api/tap/output');
             if (runningSource === 'browser') {
                 tapUploadTimer = window.setInterval(() => {
                     if (uploadTimer) return;
@@ -913,7 +1203,7 @@
             stopProcessing();
             if (!capturing || processingMode.value === 'preview') return;
             processingOutput.hidden = false;
-            processingOutput.src = `/api/multiview/output?clientId=${encodeURIComponent(cameraClientId)}&source=${runningSource}&t=${Date.now()}`;
+            processingOutput.src = pipelineStreamUrl('/api/multiview/output');
             processingStatus.textContent = tr('processingWaiting');
             if (runningSource === 'browser') {
                 uploadTimer = window.setInterval(() => {
@@ -1007,6 +1297,20 @@
                     if (blob) form.append(`camera${slot}`, blob, `camera${slot}.jpg`);
                 });
                 response = await fetch('/api/charuco/capture', { method: 'POST', body: form });
+            } else if (runningSource === 'hil') {
+                const targets = activeHilTargets();
+                const payload = {
+                    clientId: cameraClientId,
+                    source: 'hil',
+                    slots: targets.slots,
+                    cameras: targets.cameras
+                };
+                if (hilBaseUrl) payload.baseUrl = hilBaseUrl;
+                response = await fetch('/api/charuco/capture', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
             } else {
                 response = await fetch('/api/charuco/capture', {
                     method: 'POST',
@@ -1038,21 +1342,36 @@
             else document.getElementById('charucoStatus').textContent = result.error || 'Request failed.';
         });
 
-        loadCameraSettings()
-            .catch(error => setStatus(error.message, 'error'))
-            .then(() => Promise.all([
-                loadTapSettings().catch(error => {
-                    const tapStatus = document.getElementById('tapStatus');
-                    tapStatus.textContent = tr('tapLoadError', { message: error.message });
-                    tapStatus.dataset.state = 'error';
-                }),
-                loadProcessingSettings().catch(error => {
-                    processingStatus.textContent = error.message;
-                }),
-                loadCharuco().catch(error => {
-                    document.getElementById('charucoStatus').textContent = error.message;
-                })
-            ]));
+        async function initialize() {
+            const storedSource = localStorage.getItem('stereoCameraSource');
+            if (!storedSource) {
+                try {
+                    const config = await fetchHilConfig();
+                    if (config.configured && (config.cameras || []).length) {
+                        captureSource = 'hil';
+                        localStorage.setItem('stereoCameraSource', 'hil');
+                    }
+                } catch (error) {
+                    // Keep the default browser source when HIL is not configured/reachable.
+                }
+            }
+            await loadCameraSettings()
+                .catch(error => setStatus(error.message, 'error'))
+                .then(() => Promise.all([
+                    loadTapSettings().catch(error => {
+                        const tapStatus = document.getElementById('tapStatus');
+                        tapStatus.textContent = tr('tapLoadError', { message: error.message });
+                        tapStatus.dataset.state = 'error';
+                    }),
+                    loadProcessingSettings().catch(error => {
+                        processingStatus.textContent = error.message;
+                    }),
+                    loadCharuco().catch(error => {
+                        document.getElementById('charucoStatus').textContent = error.message;
+                    })
+                ]));
+        }
+        initialize();
     </script>
 </body>
 </html>

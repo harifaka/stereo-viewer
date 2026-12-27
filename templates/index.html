@@ -24,7 +24,7 @@
         .panel-head strong { font-size: 13px; font-weight: 650; }
         .panel-head > span:not(.panel-tools) { padding: 3px 8px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: 10px; font-weight: 650; letter-spacing: .6px; }
         .view { position: relative; aspect-ratio: 4 / 3; overflow: hidden; background-color: #0d100e; background-image: radial-gradient(#ffffff0a 1px, transparent 1px); background-size: 18px 18px; }
-        video, .docker-image, .depth-image { display: block; width: 100%; height: 100%; object-fit: contain; }
+        video, .docker-image, .depth-image { display: block; width: 100%; height: 100%; object-fit: contain; transform: translateZ(0); }
         .pose-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
         .pose-overlay[hidden] { display: none; }
         .placeholder { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 6px; color: var(--subtle); text-align: center; }
@@ -36,7 +36,7 @@
         .view:fullscreen video, .view:fullscreen .docker-image, .view:fullscreen .depth-image { object-fit: contain; }
         .placeholder b { color: #c3cdc4; font-size: 13px; font-weight: 600; }
         .placeholder span { font-size: 12px; }
-        .camera-label { position: absolute; bottom: 10px; left: 10px; padding: 4px 9px; border: 1px solid #ffffff1f; border-radius: 999px; color: white; background: #0b0d0bb3; backdrop-filter: blur(6px); font-size: 10px; font-weight: 650; letter-spacing: .6px; text-transform: uppercase; }
+        .camera-label { position: absolute; bottom: 10px; left: 10px; padding: 4px 9px; border: 1px solid #ffffff1f; border-radius: 999px; color: white; background: #0b0d0bb3; font-size: 10px; font-weight: 650; letter-spacing: .6px; text-transform: uppercase; }
         .depth-panel .view { aspect-ratio: 4 / 3; max-height: min(70vh, 760px); }
         .measurement-overlay { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; touch-action: manipulation; }
         .measurement-overlay[hidden] { display: none; }
@@ -654,7 +654,9 @@
         let webcamConfig = null;
         let webcamCameras = [];
         const savedSource = localStorage.getItem('stereoCameraSource');
-        let captureSource = savedSource === 'docker' || savedSource === 'webcam' ? savedSource : 'browser';
+        let captureSource = savedSource === 'docker'
+            ? 'docker'
+            : (savedSource === 'webcam' || savedSource === 'hil' ? 'webcam' : 'browser');
         const stereoCameraClientId = crypto.randomUUID
             ? crypto.randomUUID()
             : `stereo-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -2850,8 +2852,11 @@
         });
         document.addEventListener('camera-settings-saved', async event => {
             if (capturing || dockerCapturing) stopCapture();
-            captureSource = event.detail.captureSource
-                || (localStorage.getItem('stereoCameraSource') === 'docker' ? 'docker' : 'browser');
+            const requestedSource = event.detail.captureSource
+                || localStorage.getItem('stereoCameraSource');
+            captureSource = requestedSource === 'docker'
+                ? 'docker'
+                : (requestedSource === 'webcam' || requestedSource === 'hil' ? 'webcam' : 'browser');
             stereoCaptureSource.value = captureSource;
             try {
                 await refreshCameras();

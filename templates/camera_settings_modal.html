@@ -16,10 +16,16 @@
                 <select class="camera-settings-source" id="cameraCaptureSource">
                     <option value="browser" data-camera-settings-copy="browserSource">Browser cameras</option>
                     <option value="docker" data-camera-settings-copy="dockerSource">Docker / Linux devices</option>
+                    <option value="hil" data-camera-settings-copy="hilSource">HIL website</option>
                 </select>
             </div>
+            <div class="camera-settings-source-row" id="hilSourceRow" hidden>
+                <label class="camera-settings-source-label" for="hilBaseUrl" data-camera-settings-copy="hilBaseLabel">HIL base URL</label>
+                <input class="camera-settings-source" id="hilBaseUrl" type="url" autocomplete="off" spellcheck="false" placeholder="Configured HIL webcam URL" aria-label="HIL base URL">
+                <button class="camera-settings-secondary" type="button" id="refreshHilCameras" data-camera-settings-copy="hilRefresh">Refresh HIL cameras</button>
+            </div>
             <section aria-live="polite">
-                <h3 data-camera-settings-copy="availableTitle">Detected Docker / Linux cameras</h3>
+                <h3 id="availableDevicesTitle" data-camera-settings-copy="availableTitle">Detected Docker / Linux cameras</h3>
                 <ul id="availableCameraDevices"></ul>
             </section>
             <div class="camera-settings-table-wrap">
@@ -44,6 +50,7 @@
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
                     <span data-camera-settings-copy="addCamera">Add camera</span>
                 </button>
+                <button class="camera-settings-add" type="button" id="autoActivateHilCameras" hidden data-camera-settings-copy="hilAutoActivate">Auto-activate all online HIL cameras</button>
             </div>
         </div>
         <div class="camera-settings-footer">
@@ -62,6 +69,13 @@
                 kicker: 'Camera setup', title: 'Camera source and mapping',
                 intro: 'Choose the source for the Multi-Camera Monitor in this browser. Camera labels, indexes, and Active settings are shared by the server.',
                 source: 'Capture source', browserSource: 'Browser cameras', dockerSource: 'Docker / Linux devices',
+                hilSource: 'HIL website', hilBaseLabel: 'HIL base URL', hilRefresh: 'Refresh HIL cameras',
+                hilAvailableTitle: 'Discovered HIL website cameras',
+                hilAutoActivate: 'Auto-activate all online HIL cameras',
+                hilNoCameras: 'No live cameras were reported by the HIL website.',
+                hilLoadError: 'Could not discover HIL cameras: {message}',
+                hilOption: '{label} · {model}',
+                hilDeviceMeta: 'by-path {byPath} · USB {usbPort}',
                 availableTitle: 'Detected Docker / Linux cameras',
                 noAvailableDevices: 'No functional /dev/video devices detected.',
                 availableDevicesError: 'Could not list available devices.',
@@ -84,6 +98,13 @@
                 kicker: 'Kamerabeállítás', title: 'Kameraforrás és kiosztás',
                 intro: 'Válaszd ki a Többkamerás monitor forrását ebben a böngészőben. A címkék, indexek és Aktív beállítások a szerver felhasználói között közösek.',
                 source: 'Rögzítési forrás', browserSource: 'Böngésző kamerái', dockerSource: 'Docker / Linux eszközök',
+                hilSource: 'HIL weblap', hilBaseLabel: 'HIL alap URL', hilRefresh: 'HIL kamerák frissítése',
+                hilAvailableTitle: 'Észlelt HIL weblap kamerák',
+                hilAutoActivate: 'Minden elérhető HIL kamera automatikus aktiválása',
+                hilNoCameras: 'A HIL weblap nem jelentett élő kamerát.',
+                hilLoadError: 'A HIL kamerák felderítése nem sikerült: {message}',
+                hilOption: '{label} · {model}',
+                hilDeviceMeta: 'by-path {byPath} · USB {usbPort}',
                 availableTitle: 'Észlelt Docker / Linux kamerák',
                 noAvailableDevices: 'Nem található működő /dev/video eszköz.',
                 availableDevicesError: 'Az elérhető eszközök listája nem tölthető be.',
@@ -114,12 +135,74 @@
         const rows = document.getElementById('cameraSettingsRows');
         const availableDevices = document.getElementById('availableCameraDevices');
         const sourceSelect = document.getElementById('cameraCaptureSource');
+        const hilSourceRow = document.getElementById('hilSourceRow');
+        const hilBaseInput = document.getElementById('hilBaseUrl');
+        const refreshHilButton = document.getElementById('refreshHilCameras');
+        const autoActivateHilButton = document.getElementById('autoActivateHilCameras');
+        const availableDevicesTitle = document.getElementById('availableDevicesTitle');
         const message = document.getElementById('cameraSettingsMessage');
         const saveButton = document.getElementById('saveCameraSettings');
         const rescanButton = document.getElementById('rescanCameraDevices');
         let draftCameras = [];
         let renderedSource = 'browser';
         let browserDeviceIndices = readBrowserDeviceIndices();
+        let hilCameras = [];
+        let hilConfig = null;
+
+        function normalizeSource(value) {
+            if (value === 'docker') return 'docker';
+            if (value === 'hil' || value === 'webcam') return 'hil';
+            return 'browser';
+        }
+
+        function hilDeviceIndex(camera, fallbackIndex) {
+            const match = String(camera?.id || camera?.label || '').match(/^cam(\d+)$/);
+            const index = match ? Number(match[1]) : fallbackIndex;
+            return Number.isInteger(index) && index >= 0 && index <= 31 ? index : fallbackIndex;
+        }
+
+        function hilCameraForIndex(index) {
+            return hilCameras.find((camera, position) => hilDeviceIndex(camera, position) === Number(index)) || null;
+        }
+
+        function hilCamerasToDraft() {
+            return hilCameras.slice(0, 16).map((camera, position) => {
+                const slot = position + 1;
+                const deviceIndex = hilDeviceIndex(camera, position);
+                return {
+                    slot,
+                    label: `Camera ${slot}`,
+                    deviceIndex,
+                    active: camera.online !== false,
+                    hilId: camera.id || camera.label || `cam${deviceIndex}`,
+                    hilLabel: camera.label || camera.id || `cam${deviceIndex}`,
+                    model: camera.model || '',
+                    by_path: camera.by_path || '',
+                    usb_port: camera.usb_port || '',
+                    device: camera.device || '',
+                    port: camera.port || '',
+                    online: camera.online !== false
+                };
+            });
+        }
+
+        async function loadHilConfig() {
+            const customBase = localStorage.getItem('stereoHilBaseUrl') || '';
+            const query = customBase ? `?baseUrl=${encodeURIComponent(customBase)}` : '';
+            const response = await fetch(`/api/webcam/config${query}`, { cache: 'no-store' });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error || 'Request failed.');
+            if (result.error && !(result.cameras || []).length) throw new Error(result.error);
+            hilConfig = result;
+            hilCameras = Array.isArray(result.cameras) ? result.cameras : [];
+            const serverDefault = result.publicUrl || result.internalUrl || result.baseUrl || '';
+            hilBaseInput.dataset.default = serverDefault;
+            if (!hilBaseInput.value || hilBaseInput.dataset.autoFilled === 'true') {
+                hilBaseInput.value = customBase || serverDefault;
+                hilBaseInput.dataset.autoFilled = customBase ? 'false' : 'true';
+            }
+            return result;
+        }
 
         document.querySelectorAll('[data-camera-settings-copy]').forEach(element => {
             element.textContent = text(element.dataset.cameraSettingsCopy);
@@ -127,6 +210,7 @@
         document.querySelectorAll('[data-camera-settings-aria]').forEach(element => {
             element.setAttribute('aria-label', text(element.dataset.cameraSettingsAria));
         });
+        hilBaseInput.addEventListener('input', () => { hilBaseInput.dataset.autoFilled = 'false'; });
         document.querySelectorAll('[data-camera-settings-open]').forEach(button => {
             button.setAttribute('aria-label', text('title'));
             button.title = text('title');
@@ -137,11 +221,17 @@
                     const response = await fetch('/api/camera-settings');
                     const result = await response.json();
                     if (!response.ok) throw new Error(result.error || 'Request failed.');
-                    await renderAvailableDevices();
-                    render({
-                        ...result,
-                        captureSource: localStorage.getItem('stereoCameraSource') === 'docker' ? 'docker' : 'browser'
-                    });
+                    const storedSource = normalizeSource(localStorage.getItem('stereoCameraSource'));
+                    if (storedSource === 'hil') {
+                        hilBaseInput.value = localStorage.getItem('stereoHilBaseUrl') || '';
+                        hilBaseInput.dataset.autoFilled = 'false';
+                        await loadHilConfig();
+                        render({ captureSource: 'hil', cameras: hilCamerasToDraft() });
+                        await renderAvailableDevices();
+                    } else {
+                        await renderAvailableDevices();
+                        render({ ...result, captureSource: storedSource });
+                    }
                     message.textContent = text('loaded');
                 } catch (error) {
                     message.textContent = text('loadError', { message: error.message });
@@ -157,8 +247,12 @@
         });
 
         function render(settings) {
-            sourceSelect.value = settings.captureSource;
-            renderedSource = settings.captureSource;
+            const source = normalizeSource(settings.captureSource);
+            sourceSelect.value = source;
+            renderedSource = source;
+            hilSourceRow.hidden = source !== 'hil';
+            autoActivateHilButton.hidden = source !== 'hil';
+            availableDevicesTitle.textContent = text(source === 'hil' ? 'hilAvailableTitle' : 'availableTitle');
             draftCameras = settings.cameras.map(camera => ({ ...camera }));
             if (browserDeviceIndices.length !== draftCameras.length) {
                 browserDeviceIndices = readBrowserDeviceIndices(draftCameras.length);
@@ -174,14 +268,49 @@
                 const device = document.createElement('select');
                 device.name = 'deviceIndex';
                 device.setAttribute('aria-label', `${text('device')} ${camera.slot}`);
-                const selectedIndex = settings.captureSource === 'browser'
+                const selectedIndex = source === 'browser'
                     ? browserDeviceIndices[cameraIndex]
                     : camera.deviceIndex;
-                for (let index = 0; index <= 31; index += 1) {
-                    const key = settings.captureSource === 'browser' ? 'browserOption' : 'dockerOption';
-                    const option = new Option(text(key, { index }), String(index));
-                    option.selected = selectedIndex === index;
-                    device.add(option);
+                if (source === 'hil') {
+                    const options = hilCameras.length
+                        ? hilCameras.map((hilCamera, position) => {
+                            const index = hilDeviceIndex(hilCamera, position);
+                            return {
+                                index,
+                                label: text('hilOption', {
+                                    label: hilCamera.label || hilCamera.id || `cam${index}`,
+                                    model: hilCamera.model || ''
+                                })
+                            };
+                        })
+                        : Array.from({ length: 16 }, (_, index) => ({ index, label: `cam${index}` }));
+                    const seen = new Set();
+                    options.forEach(optionInfo => {
+                        if (seen.has(optionInfo.index)) return;
+                        seen.add(optionInfo.index);
+                        const option = new Option(optionInfo.label, String(optionInfo.index));
+                        option.selected = selectedIndex === optionInfo.index;
+                        device.add(option);
+                    });
+                    if (!seen.has(selectedIndex) && selectedIndex >= 0 && selectedIndex <= 31) {
+                        const fallback = new Option(`cam${selectedIndex}`, String(selectedIndex));
+                        fallback.selected = true;
+                        device.add(fallback);
+                    }
+                    const hilCamera = hilCameraForIndex(selectedIndex);
+                    if (hilCamera) {
+                        device.title = text('hilDeviceMeta', {
+                            byPath: hilCamera.by_path || '',
+                            usbPort: hilCamera.usb_port || ''
+                        });
+                    }
+                } else {
+                    for (let index = 0; index <= 31; index += 1) {
+                        const key = source === 'browser' ? 'browserOption' : 'dockerOption';
+                        const option = new Option(text(key, { index }), String(index));
+                        option.selected = selectedIndex === index;
+                        device.add(option);
+                    }
                 }
                 deviceCell.append(device);
 
@@ -194,6 +323,17 @@
                 label.value = camera.label;
                 label.setAttribute('aria-label', `${text('label')} ${camera.slot}`);
                 labelCell.append(label);
+                if (source === 'hil') {
+                    const hilCamera = hilCameraForIndex(selectedIndex);
+                    if (hilCamera) {
+                        const meta = document.createElement('small');
+                        meta.textContent = text('hilDeviceMeta', {
+                            byPath: hilCamera.by_path || '',
+                            usbPort: hilCamera.usb_port || ''
+                        });
+                        labelCell.append(meta);
+                    }
+                }
 
                 const activeCell = document.createElement('td');
                 activeCell.className = 'camera-settings-active';
@@ -222,6 +362,26 @@
         async function renderAvailableDevices(devices = null) {
             availableDevices.replaceChildren();
             try {
+                if (sourceSelect.value === 'hil') {
+                    availableDevicesTitle.textContent = text('hilAvailableTitle');
+                    if (!hilCameras.length) {
+                        const item = document.createElement('li');
+                        item.textContent = text('hilNoCameras');
+                        availableDevices.append(item);
+                        return;
+                    }
+                    hilCameras.forEach((camera, position) => {
+                        const item = document.createElement('li');
+                        const index = hilDeviceIndex(camera, position);
+                        item.textContent = `${camera.label || camera.id || `cam${index}`} · ${camera.model || ''} · ${text('hilDeviceMeta', {
+                            byPath: camera.by_path || '',
+                            usbPort: camera.usb_port || ''
+                        })} · ${camera.online === false ? 'offline' : 'online'}`;
+                        availableDevices.append(item);
+                    });
+                    return;
+                }
+                availableDevicesTitle.textContent = text('availableTitle');
                 if (devices === null) {
                     const response = await fetch('/api/cameras/available');
                     const result = await response.json();
@@ -249,12 +409,16 @@
         }
 
         function readCameras() {
-            return [...rows.querySelectorAll('tr')].map((row, index) => ({
-                slot: index + 1,
-                deviceIndex: Number(row.querySelector('[name="deviceIndex"]').value),
-                label: row.querySelector('[name="label"]').value,
-                active: row.querySelector('[name="active"]').checked
-            }));
+            return [...rows.querySelectorAll('tr')].map((row, index) => {
+                const base = draftCameras[index] || {};
+                return {
+                    ...base,
+                    slot: index + 1,
+                    deviceIndex: Number(row.querySelector('[name="deviceIndex"]').value),
+                    label: row.querySelector('[name="label"]').value,
+                    active: row.querySelector('[name="active"]').checked
+                };
+            });
         }
 
         function readBrowserDeviceIndices(count = 4) {
@@ -289,6 +453,23 @@
                     ...camera,
                     deviceIndex: draftCameras[index] ? draftCameras[index].deviceIndex : camera.deviceIndex
                 }));
+            } else if (sourceSelect.value === 'hil') {
+                draftCameras = visibleCameras.map((camera, index) => {
+                    const hilCamera = hilCameraForIndex(camera.deviceIndex);
+                    return {
+                        ...camera,
+                        ...(hilCamera ? {
+                            hilId: hilCamera.id || hilCamera.label || `cam${camera.deviceIndex}`,
+                            hilLabel: hilCamera.label || hilCamera.id || `cam${camera.deviceIndex}`,
+                            model: hilCamera.model || '',
+                            by_path: hilCamera.by_path || '',
+                            usb_port: hilCamera.usb_port || '',
+                            device: hilCamera.device || '',
+                            port: hilCamera.port || '',
+                            online: hilCamera.online !== false
+                        } : {})
+                    };
+                });
             } else {
                 draftCameras = visibleCameras;
             }
@@ -330,11 +511,47 @@
         }
 
         document.getElementById('addCameraSlot').addEventListener('click', addCamera);
+        refreshHilButton.addEventListener('click', async () => {
+            const inputValue = hilBaseInput.value.trim();
+            if (inputValue && inputValue !== (hilBaseInput.dataset.default || '')) {
+                localStorage.setItem('stereoHilBaseUrl', inputValue);
+            } else {
+                localStorage.removeItem('stereoHilBaseUrl');
+            }
+            message.textContent = '';
+            message.dataset.state = '';
+            try {
+                await loadHilConfig();
+                render({ captureSource: 'hil', cameras: hilCamerasToDraft() });
+                await renderAvailableDevices();
+                message.textContent = text('loaded');
+            } catch (error) {
+                message.textContent = text('hilLoadError', { message: error.message });
+                message.dataset.state = 'error';
+            }
+        });
+        autoActivateHilButton.addEventListener('click', () => {
+            [...rows.querySelectorAll('tr')].forEach(row => {
+                const active = row.querySelector('[name="active"]');
+                const device = row.querySelector('[name="deviceIndex"]');
+                const hilCamera = hilCameraForIndex(device?.value);
+                if (active && hilCamera && hilCamera.online !== false) active.checked = true;
+            });
+        });
         rescanButton.addEventListener('click', async () => {
             message.textContent = '';
             message.dataset.state = '';
             rescanButton.disabled = true;
             try {
+                if (sourceSelect.value === 'hil') {
+                    await loadHilConfig();
+                    const settings = { captureSource: 'hil', cameras: hilCamerasToDraft() };
+                    render(settings);
+                    await renderAvailableDevices();
+                    message.textContent = text('loaded');
+                    document.dispatchEvent(new CustomEvent('camera-settings-saved', { detail: settings }));
+                    return;
+                }
                 const response = await fetch('/api/cameras/rescan', { method: 'POST' });
                 const result = await response.json();
                 if (!response.ok) throw new Error(result.error || 'Request failed.');
@@ -357,9 +574,27 @@
                 rescanButton.disabled = false;
             }
         });
-        sourceSelect.addEventListener('change', () => {
+        sourceSelect.addEventListener('change', async () => {
+            const nextSource = normalizeSource(sourceSelect.value);
+            if (nextSource === 'hil') {
+                if (hilBaseInput.dataset.autoFilled === 'true' || !hilBaseInput.value) {
+                    hilBaseInput.value = localStorage.getItem('stereoHilBaseUrl') || '';
+                }
+                message.textContent = '';
+                message.dataset.state = '';
+                try {
+                    await loadHilConfig();
+                    render({ captureSource: 'hil', cameras: hilCamerasToDraft() });
+                    await renderAvailableDevices();
+                } catch (error) {
+                    render({ captureSource: 'hil', cameras: draftCameras });
+                    message.textContent = text('hilLoadError', { message: error.message });
+                    message.dataset.state = 'error';
+                }
+                return;
+            }
             const visibleCameras = readCameras();
-            if (renderedSource === 'docker') {
+            if (renderedSource === 'docker' || renderedSource === 'hil') {
                 draftCameras = visibleCameras;
             } else {
                 browserDeviceIndices = visibleCameras.map(camera => camera.deviceIndex);
@@ -368,7 +603,8 @@
                     deviceIndex: draftCameras[index].deviceIndex
                 }));
             }
-            render({ captureSource: sourceSelect.value, cameras: draftCameras });
+            render({ captureSource: nextSource, cameras: draftCameras });
+            renderAvailableDevices().catch(() => {});
         });
 
         form.addEventListener('submit', async event => {
@@ -376,6 +612,7 @@
             message.textContent = '';
             message.dataset.state = '';
             saveButton.disabled = true;
+            const source = normalizeSource(sourceSelect.value);
             const visibleCameras = readCameras();
             if (new Set(visibleCameras.map(camera => camera.deviceIndex)).size !== visibleCameras.length) {
                 message.textContent = text('duplicateBrowserIndexes');
@@ -383,15 +620,33 @@
                 saveButton.disabled = false;
                 return;
             }
-            if (sourceSelect.value === 'browser') {
+            if (source === 'browser') {
                 browserDeviceIndices = visibleCameras.map(camera => camera.deviceIndex);
             }
-            const cameras = visibleCameras.map((camera, index) => ({
-                ...camera,
-                deviceIndex: sourceSelect.value === 'browser'
-                    ? draftCameras[index].deviceIndex
-                    : camera.deviceIndex
-            }));
+            const cameras = visibleCameras.map((camera, index) => {
+                if (source === 'hil') {
+                    const hilCamera = hilCameraForIndex(camera.deviceIndex);
+                    return {
+                        ...camera,
+                        ...(hilCamera ? {
+                            hilId: hilCamera.id || hilCamera.label || `cam${camera.deviceIndex}`,
+                            hilLabel: hilCamera.label || hilCamera.id || `cam${camera.deviceIndex}`,
+                            model: hilCamera.model || '',
+                            by_path: hilCamera.by_path || '',
+                            usb_port: hilCamera.usb_port || '',
+                            device: hilCamera.device || '',
+                            port: hilCamera.port || '',
+                            online: hilCamera.online !== false
+                        } : {})
+                    };
+                }
+                return {
+                    ...camera,
+                    deviceIndex: source === 'browser'
+                        ? draftCameras[index].deviceIndex
+                        : camera.deviceIndex
+                };
+            });
             try {
                 const response = await fetch('/api/camera-settings', {
                     method: 'POST',
@@ -400,12 +655,22 @@
                 });
                 const result = await response.json();
                 if (!response.ok) throw new Error(result.error || 'Request failed.');
-                localStorage.setItem('stereoCameraSource', sourceSelect.value);
+                localStorage.setItem('stereoCameraSource', source);
                 localStorage.setItem('stereoBrowserDeviceIndices', JSON.stringify(browserDeviceIndices));
+                if (source === 'hil') {
+                    const inputValue = hilBaseInput.value.trim();
+                    if (inputValue && inputValue !== (hilBaseInput.dataset.default || '')) {
+                        localStorage.setItem('stereoHilBaseUrl', inputValue);
+                    } else {
+                        localStorage.removeItem('stereoHilBaseUrl');
+                    }
+                }
                 const savedSettings = {
                     ...result,
-                    captureSource: sourceSelect.value,
-                    browserDeviceIndices
+                    cameras,
+                    captureSource: source,
+                    browserDeviceIndices,
+                    hilBaseUrl: localStorage.getItem('stereoHilBaseUrl') || ''
                 };
                 render(savedSettings);
                 message.textContent = text('saved');

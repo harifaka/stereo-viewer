@@ -13,7 +13,7 @@ this folder owns the separate webcam-layer app (configure its domain with
 
 | Route | Description |
 | --- | --- |
-| `/` | Dark multi-camera grid (`cam0`..`cam3`): live status dot, model, USB port/`by-path`, format/encoder/actual FPS, snapshot, fullscreen, alignment overlays (rule of thirds, crosshair, horizon grid), per-camera settings drawer; stereo side-by-side mode for cam0+cam1 |
+| `/` | Dark multi-camera grid (`cam0`..`cam3`): live status dot, model, USB port/`by-path`, format/encoder/actual FPS, snapshot, fullscreen, alignment overlays (rule of thirds, crosshair, horizon grid), per-camera settings drawer; stereo side-by-side mode for cam0+cam1. Inventory/state polling patches keyed cards in place (no page reload, no MJPEG `src` resets) and retries stream errors with a fresh token after 2s |
 | `/cameras.json` | Live passthrough of the backend inventory (`X-Inventory-Source: upstream\|fallback`) |
 | `/cam0/`..`/cam3/` | Unbuffered reverse proxy to upstream ustreamer: `/camN/`, `/camN/stream`, `/camN/state`, `/camN/snapshot` |
 | `/api/calibration` | Exportable JSON calibration state/presets/live control schema (`?download=1` attachment) |

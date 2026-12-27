@@ -55,9 +55,7 @@
         top: 0;
         z-index: 20;
         border-bottom: 1px solid #ffffff0d;
-        background: #121513d9;
-        backdrop-filter: saturate(1.4) blur(14px);
-        -webkit-backdrop-filter: saturate(1.4) blur(14px);
+        background: #121513f2;
     }
     .app-bar-inner {
         display: grid;
@@ -266,7 +264,7 @@
         scrollbar-color: var(--line-strong) transparent;
     }
     dialog[open] { animation: dialog-in .22s var(--ease); }
-    dialog::backdrop { background: #050705b3; backdrop-filter: blur(6px); }
+    dialog::backdrop { background: #050705d9; }
     @keyframes dialog-in { from { opacity: 0; transform: translateY(10px) scale(.985); } }
     @media (prefers-reduced-motion: reduce) {
         *, *::before, *::after { animation: none !important; transition: none !important; }

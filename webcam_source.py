@@ -28,6 +28,24 @@ def _clean_url(value: str) -> str:
     return (value or "").strip().rstrip("/")
 
 
+def clean_base_url(value: Any) -> str:
+    """Validate an optional caller-supplied HIL base URL.
+
+    The webcam/HIL host is always configurable through the environment or the
+    UI; empty input means "use the configured default". Only http(s) URLs are
+    accepted so a malformed override cannot turn into another URL scheme.
+    """
+    text = _clean_url(str(value or ""))
+    if not text:
+        return ""
+    if len(text) > 2048:
+        raise ValueError("Webcam base URL is too long.")
+    parsed = urllib.parse.urlsplit(text)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        raise ValueError("Webcam base URL must be an http:// or https:// URL.")
+    return text
+
+
 def _default_internal_url() -> str:
     host = (os.environ.get("BACKEND_HOST") or "").strip()
     if not host:
@@ -39,19 +57,31 @@ def _default_internal_url() -> str:
     return f"http://{host}:{port}"
 
 
-def config() -> Dict[str, Any]:
-    base_url = _clean_url(os.environ.get("WEBCAM_BASE_URL", ""))
-    public_url = _clean_url(os.environ.get("WEBCAM_PUBLIC_URL", "")) or base_url
-    internal_url = _clean_url(os.environ.get("WEBCAM_INTERNAL_URL", "")) or base_url or _default_internal_url()
+def config(base_url: Optional[str] = None) -> Dict[str, Any]:
+    override = clean_base_url(base_url) if base_url is not None else ""
+    if override:
+        base = public = internal = override
+    else:
+        base_url_env = _clean_url(os.environ.get("WEBCAM_BASE_URL", ""))
+        public_url = _clean_url(os.environ.get("WEBCAM_PUBLIC_URL", "")) or base_url_env
+        internal_url = (
+            _clean_url(os.environ.get("WEBCAM_INTERNAL_URL", ""))
+            or base_url_env
+            or _default_internal_url()
+        )
+        base = base_url_env or public_url
+        public = public_url or base_url_env
+        internal = internal_url
     left = (os.environ.get("STEREO_LEFT_CAM") or DEFAULT_LEFT_CAM).strip() or DEFAULT_LEFT_CAM
     right = (os.environ.get("STEREO_RIGHT_CAM") or DEFAULT_RIGHT_CAM).strip() or DEFAULT_RIGHT_CAM
     return {
-        "baseUrl": base_url or public_url,
-        "publicUrl": public_url or base_url,
-        "internalUrl": internal_url,
+        "baseUrl": base,
+        "publicUrl": public,
+        "internalUrl": internal,
+        "requestedBaseUrl": override or None,
         "left": left if valid_camera_name(left) else DEFAULT_LEFT_CAM,
         "right": right if valid_camera_name(right) else DEFAULT_RIGHT_CAM,
-        "configured": bool(internal_url),
+        "configured": bool(internal),
     }
 
 
@@ -91,7 +121,10 @@ def _sysfs_model(device: Any) -> str:
         return ""
 
 
-def _bases() -> List[str]:
+def _bases(base_url: Optional[str] = None) -> List[str]:
+    override = clean_base_url(base_url) if base_url is not None else ""
+    if override:
+        return [override]
     cfg = config()
     bases: List[str] = []
     for key in ("internalUrl", "publicUrl", "baseUrl"):
@@ -101,10 +134,11 @@ def _bases() -> List[str]:
     return bases
 
 
-def fetch_cameras() -> Tuple[List[Dict[str, Any]], Optional[str], Optional[str]]:
+def fetch_cameras(base_url: Optional[str] = None) -> Tuple[List[Dict[str, Any]], Optional[str], Optional[str]]:
     """Return (cameras, source_base_url, error). Tries internal URL first, then public."""
     errors: List[str] = []
-    for base in _bases():
+    bases = _bases(base_url)
+    for base in bases:
         try:
             payload = _fetch_json(base + "/cameras.json")
             raw_cameras = payload.get("cameras", []) if isinstance(payload, dict) else payload
@@ -130,10 +164,13 @@ def fetch_cameras() -> Tuple[List[Dict[str, Any]], Optional[str], Optional[str]]
                     "usb_port": cam.get("usb_port") or "none",
                     "id_path": cam.get("id_path") or "none",
                     "device": cam.get("device") or "none",
+                    "port": cam.get("port") or "",
                     "format": cam.get("format") or "?",
                     "encoder": cam.get("encoder") or "?",
                     "fps": cam.get("fps") or 0,
                     "resolution": cam.get("resolution") or "?",
+                    "online": cam.get("online") is not False,
+                    "active": cam.get("active") is not False and cam.get("online") is not False,
                     "stream_url": f"/api/webcam/{label}/stream",
                     "snapshot_url": f"/api/webcam/{label}/snapshot",
                     "state_url": f"/api/webcam/{label}/state",
@@ -145,10 +182,10 @@ def fetch_cameras() -> Tuple[List[Dict[str, Any]], Optional[str], Optional[str]]
     return [], None, "; ".join(errors) if errors else "No webcam source URL configured"
 
 
-def fetch_calibration() -> Tuple[Optional[Any], Optional[str], Optional[str]]:
+def fetch_calibration(base_url: Optional[str] = None) -> Tuple[Optional[Any], Optional[str], Optional[str]]:
     """Fetch calibration JSON from the internal URL, then public fallback."""
     errors: List[str] = []
-    for base in _bases():
+    for base in _bases(base_url):
         try:
             payload = _fetch_json(base + "/api/calibration", timeout=4.0)
             return payload, base, None
@@ -157,17 +194,20 @@ def fetch_calibration() -> Tuple[Optional[Any], Optional[str], Optional[str]]:
     return None, None, "; ".join(errors) if errors else "No webcam source URL configured"
 
 
-def webcam_status() -> Dict[str, Any]:
-    cfg = config()
-    cameras, source, error = fetch_cameras()
+def webcam_status(base_url: Optional[str] = None) -> Dict[str, Any]:
+    cfg = config(base_url) if base_url else config()
+    cameras, source, error = fetch_cameras(base_url) if base_url else fetch_cameras()
     calibration, calibration_source, calibration_error = (None, None, None)
     if cameras:
-        calibration, calibration_source, calibration_error = fetch_calibration()
+        calibration, calibration_source, calibration_error = (
+            fetch_calibration(base_url) if base_url else fetch_calibration()
+        )
     return {
         "configured": cfg["configured"],
         "baseUrl": cfg["baseUrl"],
         "publicUrl": cfg["publicUrl"],
         "internalUrl": cfg["internalUrl"],
+        "requestedBaseUrl": cfg.get("requestedBaseUrl"),
         "left": cfg["left"],
         "right": cfg["right"],
         "source": source,
@@ -179,20 +219,21 @@ def webcam_status() -> Dict[str, Any]:
     }
 
 
-def camera_url(camera: str, suffix: str) -> str:
+def camera_url(camera: str, suffix: str, base_url: Optional[str] = None) -> str:
     if not valid_camera_name(camera):
         raise ValueError("Invalid camera name")
-    cfg = config()
-    base = cfg["internalUrl"] or cfg["publicUrl"] or cfg["baseUrl"]
+    override = clean_base_url(base_url) if base_url is not None else ""
+    cfg = config(base_url)
+    base = override or cfg["internalUrl"] or cfg["publicUrl"] or cfg["baseUrl"]
     if not base:
         raise RuntimeError("Webcam source URL is not configured")
     suffix = suffix.lstrip("/")
     return f"{base}/{camera}/{suffix}"
 
 
-def _candidate_camera_urls(camera: str, suffix: str) -> List[str]:
+def _candidate_camera_urls(camera: str, suffix: str, base_url: Optional[str] = None) -> List[str]:
     urls: List[str] = []
-    for base in _bases():
+    for base in _bases(base_url):
         url = f"{base}/{camera}/{suffix.lstrip('/')}"
         if url not in urls:
             urls.append(url)
@@ -201,7 +242,7 @@ def _candidate_camera_urls(camera: str, suffix: str) -> List[str]:
     return urls
 
 
-def open_stream(camera: str, subpath: str = "stream"):
+def open_stream(camera: str, subpath: str = "stream", base_url: Optional[str] = None):
     """Open an upstream ustreamer response (stream/snapshot/state).
 
     Tries the internal URL first and falls back to the public URL (e.g. when
@@ -213,7 +254,7 @@ def open_stream(camera: str, subpath: str = "stream"):
     if subpath not in ("stream", "snapshot", "state"):
         raise ValueError("Invalid camera subpath")
     last_error: Optional[BaseException] = None
-    for url in _candidate_camera_urls(camera, subpath):
+    for url in _candidate_camera_urls(camera, subpath, base_url):
         req = urllib.request.Request(url, headers={"Accept": "*/*", "User-Agent": "stereo-lab-webcam-connector/1.0"})
         try:
             return urllib.request.urlopen(req, timeout=15, context=_ssl_context(url))
@@ -222,13 +263,22 @@ def open_stream(camera: str, subpath: str = "stream"):
     raise RuntimeError(f"Webcam {subpath} unavailable: {last_error}")
 
 
-def fetch_snapshot(camera: str) -> Tuple[bytes, str]:
+def fetch_snapshot(camera: str, base_url: Optional[str] = None) -> Tuple[bytes, str]:
     if not valid_camera_name(camera):
         raise ValueError("Invalid camera name")
     last_error: Optional[BaseException] = None
-    for url in _candidate_camera_urls(camera, "snapshot"):
+    for url in _candidate_camera_urls(camera, "snapshot", base_url):
         try:
             return _fetch_bytes(url, timeout=6.0)
         except Exception as exc:
             last_error = exc
     raise RuntimeError(f"Webcam snapshot unavailable: {last_error}")
+
+
+def fetch_state(camera: str, base_url: Optional[str] = None) -> Tuple[bytes, str]:
+    if not valid_camera_name(camera):
+        raise ValueError("Invalid camera name")
+    with open_stream(camera, "state", base_url) as upstream:
+        data = upstream.read(512 * 1024)
+        content_type = upstream.headers.get("Content-Type", "application/json")
+    return data, content_type

@@ -198,7 +198,18 @@ Server-side connector endpoints:
 | `GET /api/webcam/calibration` | Proxy of upstream `/api/calibration` (internal first, public fallback) |
 | `GET /api/webcam/<cam>/stream` | Unbuffered MJPEG proxy (`cam0`..`cam3`) |
 | `GET /api/webcam/<cam>/snapshot` | JPEG snapshot proxy for frame-pair capture |
+| `GET /api/webcam/<cam>/state` | Upstream µStreamer state proxy |
 | `GET /healthz` | Container health endpoint |
+
+The `/multi-camera` monitor also offers a **HIL website** capture source. It
+discovers all live cameras from the server-side `/api/webcam/config` proxy
+(defaulting to `WEBCAM_INTERNAL_URL`, editable per browser as a custom HIL base
+URL), auto-populates up to 16 active camera cards with model / `by-path` / USB
+port metadata, streams each selected camera through `/api/webcam/<cam>/stream`,
+and feeds HIL snapshots into the Processing, ChArUco calibration and TAP-Net
+tracking pipelines without browser CORS or TLS issues. All camera grids update
+keyed DOM nodes and text badges in place so background polls never rebuild
+cards or restart active MJPEG streams.
 
 The separate **webcam-layer** app (dedicated webcam hostname) lives in
 [`webcam-layer/`](./webcam-layer/) with its own minimal 2-stage Dockerfile,

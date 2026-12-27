@@ -2,6 +2,7 @@ import json
 import logging
 import math
 import os
+import re
 import tempfile
 import time
 from io import BytesIO
@@ -2470,18 +2471,33 @@ def tap_settings_endpoint():
 @app.route('/api/tap/output')
 def tap_output_endpoint():
     client_id = request.args.get('clientId', '')
-    source = request.args.get('source', 'browser')
+    source = normalize_camera_source(request.args.get('source', 'browser'))
     if not valid_camera_client_id(client_id):
         return jsonify({'error': 'A valid camera client ID is required.'}), 400
-    if source not in ('browser', 'docker'):
-        return jsonify({'error': 'source must be browser or docker.'}), 400
+    if source is None:
+        return jsonify({'error': 'source must be browser, docker or hil.'}), 400
+    try:
+        hil_base = webcam_base_override(request.args)
+        hil_targets = (
+            resolve_hil_targets(
+                hil_base,
+                request.args.get('slots') or request.args.get('cameraSlots'),
+                request.args.get('cameras') or request.args.get('cameraIds'),
+            )
+            if source == 'hil'
+            else None
+        )
+    except ValueError as error:
+        return jsonify({'error': str(error)}), 400
 
     def generate():
         while True:
             started = time.perf_counter()
             with tap_settings_lock:
                 settings = tap_settings.copy()
-            frames = multiview_runtime.prepare_frames(multiview_frames_for(source, client_id))
+            frames = multiview_runtime.prepare_frames(
+                multiview_frames_for(source, client_id, targets=hil_targets, base_url=hil_base)
+            )
             try:
                 image, status = tap_runtime.render(frames, settings)
                 jpeg = multiview.encode_jpeg(image)
@@ -2866,9 +2882,106 @@ def valid_camera_client_id(client_id):
     return isinstance(client_id, str) and 8 <= len(client_id) <= 100
 
 
-def multiview_frames_for(source, client_id):
-    if source == 'docker':
+def normalize_camera_source(source):
+    value = str(source or 'browser').strip().lower()
+    if value in ('hil', 'webcam'):
+        return 'hil'
+    if value in ('browser', 'docker'):
+        return value
+    return None
+
+
+def webcam_base_override(mapping):
+    if not mapping:
+        return None
+    for key in ('baseUrl', 'base', 'hilBaseUrl', 'webcamBaseUrl'):
+        value = mapping.get(key)
+        if isinstance(value, str) and value.strip():
+            return webcam_source.clean_base_url(value)
+    return None
+
+
+def parse_camera_slots(raw):
+    if raw is None:
+        return []
+    if isinstance(raw, (list, tuple)):
+        parts = list(raw)
+    else:
+        parts = re.split(r'[\s,]+', str(raw))
+    slots = []
+    for part in parts:
+        try:
+            slot = int(str(part).strip())
+        except (TypeError, ValueError):
+            continue
+        if 1 <= slot <= 16 and slot not in slots:
+            slots.append(slot)
+    return slots
+
+
+def parse_hil_camera_names(raw):
+    if raw is None:
+        return []
+    if isinstance(raw, (list, tuple)):
+        parts = list(raw)
+    else:
+        parts = re.split(r'[\s,]+', str(raw))
+    names = []
+    for part in parts:
+        name = str(part).strip()
+        if webcam_source.valid_camera_name(name) and name not in names:
+            names.append(name)
+    return names
+
+
+def resolve_hil_targets(base_url=None, raw_slots=None, raw_cameras=None):
+    """Return [(stereo_slot, cam_name), ...] for a HIL capture source."""
+    slots = parse_camera_slots(raw_slots)
+    names = parse_hil_camera_names(raw_cameras)
+    if names:
+        if len(slots) != len(names):
+            slots = list(range(1, len(names) + 1))
+        return list(zip(slots, names))
+    if slots:
+        return [(slot, f'cam{slot - 1}') for slot in slots]
+    cameras, _source, _error = (
+        webcam_source.fetch_cameras(base_url=base_url)
+        if base_url
+        else webcam_source.fetch_cameras()
+    )
+    return [(index + 1, camera['id']) for index, camera in enumerate(cameras)]
+
+
+def hil_frames_for(targets, base_url=None):
+    frames = {}
+    for slot, camera in targets or []:
+        if not webcam_source.valid_camera_name(camera):
+            continue
+        try:
+            data, _content_type = (
+                webcam_source.fetch_snapshot(camera, base_url=base_url)
+                if base_url
+                else webcam_source.fetch_snapshot(camera)
+            )
+        except Exception as error:
+            app.logger.warning('HIL snapshot fetch failed camera=%s error=%s', camera, error)
+            continue
+        if not data:
+            continue
+        frame = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)
+        if frame is not None:
+            frames[slot] = frame
+    return frames
+
+
+def multiview_frames_for(source, client_id, targets=None, base_url=None):
+    normalized = normalize_camera_source(source)
+    if normalized == 'docker':
         return camera_stream_manager.latest_frames()
+    if normalized == 'hil':
+        if targets is None:
+            targets = resolve_hil_targets(base_url)
+        return hil_frames_for(targets, base_url)
     return multiview_runtime.hub.snapshot(client_id)
 
 
@@ -2920,15 +3033,28 @@ def multiview_status_endpoint():
 @app.route('/api/multiview/output')
 def multiview_output_endpoint():
     client_id = request.args.get('clientId', '')
-    source = request.args.get('source', 'browser')
+    source = normalize_camera_source(request.args.get('source', 'browser'))
     if not valid_camera_client_id(client_id):
         return jsonify({'error': 'A valid camera client ID is required.'}), 400
-    if source not in ('browser', 'docker'):
-        return jsonify({'error': 'source must be browser or docker.'}), 400
+    if source is None:
+        return jsonify({'error': 'source must be browser, docker or hil.'}), 400
+    try:
+        hil_base = webcam_base_override(request.args)
+        hil_targets = (
+            resolve_hil_targets(
+                hil_base,
+                request.args.get('slots') or request.args.get('cameraSlots'),
+                request.args.get('cameras') or request.args.get('cameraIds'),
+            )
+            if source == 'hil'
+            else None
+        )
+    except ValueError as error:
+        return jsonify({'error': str(error)}), 400
 
     def generate():
         while True:
-            frames = multiview_frames_for(source, client_id)
+            frames = multiview_frames_for(source, client_id, targets=hil_targets, base_url=hil_base)
             with params_lock:
                 current_params = stereo_params.copy()
             try:
@@ -2978,17 +3104,30 @@ def charuco_settings_endpoint():
 def charuco_capture_endpoint():
     if request.files:
         client_id = request.form.get('clientId')
-        source = request.form.get('source', 'browser')
+        source_raw = request.form.get('source', 'browser')
+        payload = request.form
     else:
-        data = request.get_json(silent=True) or {}
-        client_id = data.get('clientId')
-        source = data.get('source', 'docker')
+        payload = request.get_json(silent=True) or {}
+        client_id = payload.get('clientId')
+        source_raw = payload.get('source', 'docker')
+    source = normalize_camera_source(source_raw)
     if not valid_camera_client_id(client_id):
         return jsonify({'error': 'A valid camera client ID is required.'}), 400
-    if source not in ('browser', 'docker'):
-        return jsonify({'error': 'source must be browser or docker.'}), 400
+    if source is None:
+        return jsonify({'error': 'source must be browser, docker or hil.'}), 400
     if source == 'browser':
         frames = store_uploaded_frames(client_id)
+    elif source == 'hil':
+        try:
+            base_url = webcam_base_override(payload)
+            targets = resolve_hil_targets(
+                base_url,
+                payload.get('slots') or payload.get('cameraSlots'),
+                payload.get('cameras') or payload.get('cameraIds'),
+            )
+        except ValueError as error:
+            return jsonify({'error': str(error)}), 400
+        frames = hil_frames_for(targets, base_url)
     else:
         frames = camera_stream_manager.latest_frames()
     try:
@@ -3025,13 +3164,26 @@ def healthz():
 
 
 @app.route('/api/webcam/config')
+@app.route('/api/webcam/cameras')
 def webcam_config_endpoint():
-    return jsonify(webcam_source.webcam_status())
+    try:
+        base_url = webcam_base_override(request.args)
+        status = webcam_source.webcam_status(base_url=base_url) if base_url else webcam_source.webcam_status()
+        return jsonify(status)
+    except ValueError as error:
+        return jsonify({'error': str(error)}), 400
 
 
 @app.route('/api/webcam/calibration')
 def webcam_calibration_endpoint():
-    payload, source, error = webcam_source.fetch_calibration()
+    try:
+        base_url = webcam_base_override(request.args)
+        if base_url:
+            payload, source, error = webcam_source.fetch_calibration(base_url=base_url)
+        else:
+            payload, source, error = webcam_source.fetch_calibration()
+    except ValueError as error:
+        return jsonify({'error': str(error)}), 400
     if payload is None:
         return jsonify({'error': error or 'Webcam calibration unavailable.', 'source': source}), 502
     return jsonify(payload), 200, {'X-Webcam-Source': source or ''}
@@ -3042,7 +3194,13 @@ def webcam_stream_proxy(camera):
     if not webcam_source.valid_camera_name(camera):
         return jsonify({'error': 'Invalid camera name.'}), 400
     try:
-        upstream = webcam_source.open_stream(camera, 'stream')
+        base_url = webcam_base_override(request.args)
+        if base_url:
+            upstream = webcam_source.open_stream(camera, 'stream', base_url=base_url)
+        else:
+            upstream = webcam_source.open_stream(camera, 'stream')
+    except ValueError as error:
+        return jsonify({'error': str(error)}), 400
     except Exception as error:
         return jsonify({'error': f'Webcam stream unavailable: {error}'}), 502
     content_type = upstream.headers.get('Content-Type', 'multipart/x-mixed-replace')
@@ -3062,7 +3220,7 @@ def webcam_stream_proxy(camera):
     return Response(
         stream_with_context(generate()),
         content_type=content_type,
-        headers={'Cache-Control': 'no-store'},
+        headers={'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no'},
     )
 
 
@@ -3071,10 +3229,20 @@ def webcam_snapshot_proxy(camera):
     if not webcam_source.valid_camera_name(camera):
         return jsonify({'error': 'Invalid camera name.'}), 400
     try:
-        data, content_type = webcam_source.fetch_snapshot(camera)
+        base_url = webcam_base_override(request.args)
+        if base_url:
+            data, content_type = webcam_source.fetch_snapshot(camera, base_url=base_url)
+        else:
+            data, content_type = webcam_source.fetch_snapshot(camera)
+    except ValueError as error:
+        return jsonify({'error': str(error)}), 400
     except Exception as error:
         return jsonify({'error': f'Webcam snapshot unavailable: {error}'}), 502
-    return Response(data, content_type=content_type or 'image/jpeg', headers={'Cache-Control': 'no-store'})
+    return Response(
+        data,
+        content_type=content_type or 'image/jpeg',
+        headers={'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no'},
+    )
 
 
 @app.route('/api/webcam/<camera>/state')
@@ -3082,15 +3250,25 @@ def webcam_state_proxy(camera):
     if not webcam_source.valid_camera_name(camera):
         return jsonify({'error': 'Invalid camera name.'}), 400
     try:
-        upstream = webcam_source.open_stream(camera, 'state')
+        base_url = webcam_base_override(request.args)
+        if base_url:
+            upstream = webcam_source.open_stream(camera, 'state', base_url=base_url)
+        else:
+            upstream = webcam_source.open_stream(camera, 'state')
         try:
             data = upstream.read(512 * 1024)
             content_type = upstream.headers.get('Content-Type', 'application/json')
         finally:
             upstream.close()
+    except ValueError as error:
+        return jsonify({'error': str(error)}), 400
     except Exception as error:
         return jsonify({'error': f'Webcam state unavailable: {error}'}), 502
-    return Response(data, content_type=content_type or 'application/json', headers={'Cache-Control': 'no-store'})
+    return Response(
+        data,
+        content_type=content_type or 'application/json',
+        headers={'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no'},
+    )
 
 
 if __name__ == '__main__':
