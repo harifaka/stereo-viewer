@@ -203,6 +203,12 @@ class HilGridTests(unittest.TestCase):
             'function scheduleStreamRetry',
             'streamUrlWithToken',
             'translateZ(0)',
+            'id="drawerStatus"',
+            'id="reloadControls"',
+            'id="resetControls"',
+            'id="applyControls"',
+            'let dirtyControls = new Set();',
+            'Unsaved changes',
         ):
             self.assertIn(token, page)
         for forbidden in ("location.reload", "backdrop-filter", "initialSig) { location.reload"):

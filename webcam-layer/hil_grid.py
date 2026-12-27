@@ -932,6 +932,12 @@ PAGE_TEMPLATE = '''<!doctype html>
   .drawer-head { padding:14px 16px; border-bottom:1px solid var(--border); display:flex; align-items:flex-start; justify-content:space-between; gap:12px; }
   .drawer-head h2 { margin:0; font-size:1rem; }
   .drawer-head .sub { color:var(--muted); font-size:.74rem; margin-top:4px; overflow-wrap:anywhere; }
+  .drawer-toolbar { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:10px 16px; border-bottom:1px solid var(--border); background:var(--panel); }
+  .drawer-status { flex:1; min-width:120px; margin:0; color:var(--muted); font-size:.74rem; }
+  .drawer-status.dirty { color:var(--amber); }
+  .drawer-status.saved { color:var(--green); }
+  .drawer-status.error { color:#ff9ca7; }
+  .control-row.dirty { border-color:#6b5425; }
   .drawer-body { flex:1; overflow-y:auto; padding:12px 16px 20px; }
   .layer-tabs { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:12px; }
   .layer-tab { border:1px solid var(--border); background:var(--panel); color:var(--muted); border-radius:8px; padding:6px 9px; cursor:pointer; font-size:.74rem; }
@@ -990,6 +996,12 @@ PAGE_TEMPLATE = '''<!doctype html>
     <div><h2 id="drawerTitle">Camera settings</h2><div class="sub" id="drawerSub">—</div></div>
     <button class="btn" type="button" id="closeDrawer">Close</button>
   </div>
+  <div class="drawer-toolbar">
+    <span class="drawer-status" id="drawerStatus" role="status" aria-live="polite"></span>
+    <button class="btn" type="button" id="reloadControls">Reload</button>
+    <button class="btn" type="button" id="resetControls">Reset</button>
+    <button class="btn primary" type="button" id="applyControls">Apply</button>
+  </div>
   <div class="drawer-body">
     <div class="layer-tabs" id="layerTabs"></div>
     <div id="layerContent"><p class="status-note">Loading live V4L2 controls… Layer 1 — Exposure &amp; Sensor · Layer 2 — Color &amp; Image · Layer 3 — Optics &amp; Geometry · Layer 4 — Calibration &amp; Profiles</p></div>
@@ -1043,22 +1055,78 @@ document.addEventListener('click', async event => {
   }
 });
 function escHtml(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+let dirtyControls = new Set();
+let pendingValues = new Map();
+let lastFocusedControl = null;
+
+function setDrawerStatus(message, state = '') {
+  const el = document.getElementById('drawerStatus');
+  if (!el) return;
+  el.textContent = message || '';
+  el.className = 'drawer-status' + (state ? ' ' + state : '');
+}
+function isEditingFocus() {
+  const active = document.activeElement;
+  return Boolean(active && active !== document.body && typeof active.closest === 'function' && active.closest('#settingsDrawer') && /^(INPUT|SELECT|TEXTAREA)$/.test(active.tagName || ''));
+}
+function resetDrawerEditState() {
+  dirtyControls.clear();
+  pendingValues.clear();
+  lastFocusedControl = null;
+}
+function readControlValue(c, el) {
+  let value = el.type === 'checkbox' ? el.checked : el.value;
+  if (c.type === 'int' || (c.type === 'menu' && c.min !== undefined && c.min !== null)) value = Number(value);
+  return value;
+}
+function markControlDirty(c, el) {
+  dirtyControls.add(c.id);
+  pendingValues.set(c.id, readControlValue(c, el));
+  const row = el.closest ? el.closest('.control-row') : null;
+  if (row) row.classList.add('dirty');
+  if (c.id === 'orientation') {
+    const orientPreview = document.getElementById('orientPreview');
+    if (orientPreview) orientPreview.textContent = `Software preview orientation: ${escHtml(el.value)}° (applied to stream preview via CSS class on this card)`;
+  }
+  setDrawerStatus('Unsaved changes', 'dirty');
+}
 function openDrawer(slot) {
-  currentSlot = slot; activeLayer = 1; drawer.classList.add('open'); backdrop.classList.add('open');
+  const targetSlot = Number(slot);
+  const wasOpen = drawer.classList.contains('open');
+  if (wasOpen && Number(currentSlot) === targetSlot) return;
+  currentSlot = targetSlot;
+  activeLayer = 1;
+  resetDrawerEditState();
+  drawer.classList.add('open'); backdrop.classList.add('open');
+  setDrawerStatus('Loading…', '');
+  document.getElementById('layerTabs').innerHTML = '';
   document.getElementById('layerContent').innerHTML = '<p class="status-note">Loading live V4L2 controls…</p>';
-  loadControls(false);
+  loadControls(false, { force: true });
 }
 function closeDrawer() { drawer.classList.remove('open'); backdrop.classList.remove('open'); }
 document.getElementById('closeDrawer').addEventListener('click', closeDrawer);
 backdrop.addEventListener('click', closeDrawer);
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeDrawer(); });
+document.addEventListener('focusin', event => {
+  const target = event.target;
+  if (!target || typeof target.closest !== 'function' || !target.closest('#settingsDrawer')) return;
+  if (/^(INPUT|SELECT|TEXTAREA)$/.test(target.tagName || '')) lastFocusedControl = target;
+});
+document.getElementById('reloadControls').addEventListener('click', () => {
+  resetDrawerEditState();
+  loadControls(true, { force: true });
+});
+document.getElementById('resetControls').addEventListener('click', () => {
+  resetDrawerEditState();
+  loadControls(true, { force: true });
+});
+document.getElementById('applyControls').addEventListener('click', () => { applyControls(); });
 function controlRow(camSlot, c) {
   const disabled = !c.writable;
   const badge = c.writable ? '<span class="control-badge ok">Live</span>' : `<span class="control-badge">${escHtml(c.reason || 'Unavailable')}</span>`;
   const controlId = `ctl_${camSlot}_${c.id}`;
   let input = '';
   if (c.id === 'orientation') {
-    const styles = c.value === 90 ? 'transform:rotate(90deg)' : c.value === 180 ? 'transform:rotate(180deg)' : c.value === 270 ? 'transform:rotate(270deg)' : 'none';
     input = `<div class="status-note" id="orientPreview" style="margin-top:0">Software preview orientation: ${escHtml(c.value)}° (applied to stream preview via CSS class on this card)</div>`;
   }
   if (c.type === 'bool') {
@@ -1077,6 +1145,39 @@ function controlRow(camSlot, c) {
     ${c.v4l2_name ? `<div class="control-reason">v4l2: ${escHtml(c.v4l2_name)} · current: ${escHtml(c.value ?? '—')}</div>` : ''}
   </div>`;
 }
+function findControlRow(controlId) {
+  const content = document.getElementById('layerContent');
+  return [...content.querySelectorAll('.control-row')].find(row => row.dataset.control === controlId) || null;
+}
+function updateOrientationPreview() {
+  if (!currentControls || !currentControls.layers) return;
+  const allControls = currentControls.layers.flatMap(l => l.controls || []);
+  const orientControl = allControls.find(c => c.id === 'orientation') || {};
+  const orient = pendingValues.has('orientation') ? pendingValues.get('orientation') : orientControl.value;
+  document.querySelectorAll(`.cam-card[data-slot="${currentControls.slot}"] img.cam-stream`).forEach(img => {
+    const flips = allControls.filter(c => c.id === 'flip_horizontal' || c.id === 'flip_vertical');
+    const fh = ((pendingValues.has('flip_horizontal') ? pendingValues.get('flip_horizontal') : (flips.find(c => c.id === 'flip_horizontal') || {}).value) ? -1 : 1);
+    const fv = ((pendingValues.has('flip_vertical') ? pendingValues.get('flip_vertical') : (flips.find(c => c.id === 'flip_vertical') || {}).value) ? -1 : 1);
+    img.style.transform = `rotate(${Number(orient || 0)}deg) scale(${fh}, ${fv})`;
+  });
+}
+function syncControlRowsFromModel() {
+  if (!currentControls) return;
+  const allControls = (currentControls.layers || []).flatMap(l => l.controls || []);
+  allControls.forEach(c => {
+    const row = findControlRow(c.id);
+    if (row && !dirtyControls.has(c.id)) row.classList.remove('dirty');
+    const el = document.getElementById(`ctl_${currentControls.slot}_${c.id}`);
+    if (!el || dirtyControls.has(c.id) || el === document.activeElement) return;
+    if (el.type === 'checkbox') el.checked = Boolean(c.value);
+    else if (el.tagName === 'SELECT' || el.tagName === 'INPUT') el.value = c.value ?? '';
+    if (el.type === 'range') {
+      const out = document.getElementById(`ctl_${currentControls.slot}_${c.id}_val`);
+      if (out) out.textContent = (c.value ?? '—') + (c.unit ? ' ' + c.unit : '');
+    }
+  });
+  updateOrientationPreview();
+}
 function renderControls() {
   if (!currentControls) return;
   const tabs = document.getElementById('layerTabs');
@@ -1088,53 +1189,116 @@ function renderControls() {
   const layer = layers.find(l => l.id === activeLayer);
   content.innerHTML = layer ? layer.controls.map(c => controlRow(currentControls.slot, c)).join('') : '<p class="status-note">No controls in this layer.</p>';
   if (layer) layer.controls.forEach(c => {
-    if (!c.writable) return;
     const el = document.getElementById(`ctl_${currentControls.slot}_${c.id}`);
     if (!el) return;
-    const evt = el.type === 'range' || el.type === 'checkbox' || el.tagName === 'SELECT' ? 'change' : 'change';
-    if (el.type === 'range') el.addEventListener('input', () => { const out = document.getElementById(`ctl_${currentControls.slot}_${c.id}_val`); if (out) out.textContent = el.value + (c.unit ? ' ' + c.unit : ''); });
-    el.addEventListener(evt, () => applyControl(c, el));
+    if (pendingValues.has(c.id)) {
+      if (el.type === 'checkbox') el.checked = Boolean(pendingValues.get(c.id));
+      else el.value = pendingValues.get(c.id);
+      if (el.type === 'range') {
+        const out = document.getElementById(`ctl_${currentControls.slot}_${c.id}_val`);
+        if (out) out.textContent = el.value + (c.unit ? ' ' + c.unit : '');
+      }
+    }
+    if (dirtyControls.has(c.id)) {
+      const row = findControlRow(c.id);
+      if (row) row.classList.add('dirty');
+    }
+    if (!c.writable) return;
+    if (el.type === 'range') {
+      el.addEventListener('input', () => {
+        const out = document.getElementById(`ctl_${currentControls.slot}_${c.id}_val`);
+        if (out) out.textContent = el.value + (c.unit ? ' ' + c.unit : '');
+        markControlDirty(c, el);
+      });
+    } else {
+      el.addEventListener('input', () => markControlDirty(c, el));
+    }
+    el.addEventListener('change', () => markControlDirty(c, el));
   });
-  if (currentControls.layers) {
-    const orient = (currentControls.layers.flatMap(l => l.controls).find(c => c.id === 'orientation') || {}).value;
-    document.querySelectorAll(`.cam-card[data-slot="${currentControls.slot}"] img.cam-stream`).forEach(img => {
-      const flips = currentControls.layers.flatMap(l => l.controls).filter(c => c.id === 'flip_horizontal' || c.id === 'flip_vertical');
-      const fh = (flips.find(c => c.id === 'flip_horizontal') || {}).value ? -1 : 1;
-      const fv = (flips.find(c => c.id === 'flip_vertical') || {}).value ? -1 : 1;
-      img.style.transform = `rotate(${Number(orient || 0)}deg) scale(${fh}, ${fv})`;
-    });
-  }
+  updateOrientationPreview();
   const status = document.createElement('p'); status.className = 'status-note'; status.id = 'controlStatus';
   status.textContent = currentControls.accessible ? `Live v4l2 bridge connected · ${currentControls.hardware_control_count} hardware control(s) reported by sensor.` : `Hardware bridge unavailable: ${currentControls.access_error || 'not accessible'}. Software settings and presets remain available.`;
   content.appendChild(status);
+  if (dirtyControls.size) setDrawerStatus('Unsaved changes', 'dirty');
 }
-async function loadControls(keepTab) {
+async function loadControls(keepTab, options = {}) {
+  const force = Boolean(options.force);
+  const sameCamera = currentControls && Number(currentControls.slot) === Number(currentSlot);
+  if (!force && sameCamera && drawer.classList.contains('open')) {
+    return;
+  }
   try {
     const res = await fetch(`/api/cameras/${currentSlot}/controls`, {cache: 'no-store'});
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to load controls');
+    if (!force && sameCamera && drawer.classList.contains('open')) return;
     currentControls = data;
+    if (force) {
+      dirtyControls.clear();
+      pendingValues.clear();
+    }
     document.getElementById('drawerTitle').textContent = `${data.label || ('cam' + currentSlot)} — Settings`;
     document.getElementById('drawerSub').textContent = [data.model, data.by_path, data.device].filter(Boolean).join(' · ');
     renderControls();
+    if (!dirtyControls.size) setDrawerStatus('Saved', 'saved');
   } catch (e) {
-    document.getElementById('layerContent').innerHTML = `<p class="status-note error">${escHtml(e.message)}</p>`;
+    setDrawerStatus(e.message, 'error');
+    if (!currentControls) document.getElementById('layerContent').innerHTML = `<p class="status-note error">${escHtml(e.message)}</p>`;
+  }
+}
+async function applyControls() {
+  if (!currentControls || currentSlot === null) return;
+  const button = document.getElementById('applyControls');
+  if (!dirtyControls.size) {
+    setDrawerStatus('Saved', 'saved');
+    return;
+  }
+  const allControls = (currentControls.layers || []).flatMap(l => l.controls || []);
+  const values = {};
+  [...dirtyControls].forEach(controlId => {
+    const c = allControls.find(item => item.id === controlId);
+    const el = document.getElementById(`ctl_${currentSlot}_${controlId}`);
+    if (c && el) values[controlId] = readControlValue(c, el);
+    else if (pendingValues.has(controlId)) values[controlId] = pendingValues.get(controlId);
+  });
+  if (!Object.keys(values).length) {
+    dirtyControls.clear();
+    pendingValues.clear();
+    setDrawerStatus('Saved', 'saved');
+    return;
+  }
+  button.disabled = true;
+  setDrawerStatus('Applying…', '');
+  try {
+    const res = await fetch(`/api/cameras/${currentSlot}/controls`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({values})
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Update failed');
+    if (data.controls) currentControls = data.controls;
+    dirtyControls.clear();
+    pendingValues.clear();
+    syncControlRowsFromModel();
+    setDrawerStatus('Saved', 'saved');
+    const st = document.getElementById('controlStatus');
+    if (st) { st.className = 'status-note ok'; st.textContent = `Applied ${Object.keys(values).length} control change(s).`; }
+    if (lastFocusedControl && lastFocusedControl.isConnected && drawer.classList.contains('open')) {
+      try { lastFocusedControl.focus({preventScroll: true}); } catch (e) { try { lastFocusedControl.focus(); } catch (_) {} }
+    }
+  } catch (e) {
+    setDrawerStatus(e.message, 'error');
+    const st = document.getElementById('controlStatus');
+    if (st) { st.className = 'status-note error'; st.textContent = e.message; }
+  } finally {
+    button.disabled = false;
   }
 }
 async function applyControl(c, el) {
-  let value = el.type === 'checkbox' ? el.checked : el.value;
-  if (c.type === 'int' || (c.type === 'menu' && c.min !== undefined && c.min !== null)) value = Number(value);
-  try {
-    const res = await fetch(`/api/cameras/${currentSlot}/controls`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({control: c.id, value})});
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Update failed');
-    currentControls = data.controls || currentControls;
-    renderControls();
-    const st = document.getElementById('controlStatus'); if (st) { st.className = 'status-note ok'; st.textContent = `Applied ${c.id} = ${value}.`; }
-  } catch (e) {
-    const st = document.getElementById('controlStatus'); if (st) { st.className = 'status-note error'; st.textContent = e.message; }
-    loadControls(true);
-  }
+  if (!c || !el) return;
+  markControlDirty(c, el);
+  await applyControls();
 }
 async function renderCalibrationTab() {
   const content = document.getElementById('layerContent');
@@ -1159,15 +1323,15 @@ async function renderCalibrationTab() {
     <div class="profile-box"><h3>Calibration JSON preview</h3><pre class="control-reason" style="white-space:pre-wrap;max-height:180px;overflow:auto">${escHtml(JSON.stringify({key: cam.key, software: cam.software, presets: Object.keys(presets)}, null, 2))}</pre></div>`;
   document.getElementById('savePreset').addEventListener('click', async () => {
     const name = document.getElementById('presetName').value.trim();
-    try { const r = await fetch('/api/calibration/presets', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({camera: currentSlot, name, action:'save'})}); const j = await r.json(); if (!r.ok) throw new Error(j.error || 'Save failed'); await loadControls(true); }
+    try { const r = await fetch('/api/calibration/presets', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({camera: currentSlot, name, action:'save'})}); const j = await r.json(); if (!r.ok) throw new Error(j.error || 'Save failed'); await loadControls(true, { force: true }); }
     catch (e) { document.getElementById('presetStatus').className='status-note error'; document.getElementById('presetStatus').textContent = e.message; }
   });
   content.querySelectorAll('[data-load-preset]').forEach(b => b.addEventListener('click', async () => {
-    try { const r = await fetch('/api/calibration/presets', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({camera: currentSlot, name: b.dataset.loadPreset, action:'load'})}); const j = await r.json(); if (!r.ok) throw new Error(j.error || 'Load failed'); await loadControls(true); }
+    try { const r = await fetch('/api/calibration/presets', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({camera: currentSlot, name: b.dataset.loadPreset, action:'load'})}); const j = await r.json(); if (!r.ok) throw new Error(j.error || 'Load failed'); await loadControls(true, { force: true }); }
     catch (e) { document.getElementById('presetStatus').className='status-note error'; document.getElementById('presetStatus').textContent = e.message; }
   }));
   content.querySelectorAll('[data-delete-preset]').forEach(b => b.addEventListener('click', async () => {
-    try { const r = await fetch('/api/calibration/presets', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({camera: currentSlot, name: b.dataset.deletePreset, action:'delete'})}); const j = await r.json(); if (!r.ok) throw new Error(j.error || 'Delete failed'); await loadControls(true); }
+    try { const r = await fetch('/api/calibration/presets', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({camera: currentSlot, name: b.dataset.deletePreset, action:'delete'})}); const j = await r.json(); if (!r.ok) throw new Error(j.error || 'Delete failed'); await loadControls(true, { force: true }); }
     catch (e) { document.getElementById('presetStatus').className='status-note error'; document.getElementById('presetStatus').textContent = e.message; }
   }));
   document.getElementById('copyCam0to1').addEventListener('click', async () => {

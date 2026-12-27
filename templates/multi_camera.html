@@ -513,6 +513,7 @@
             });
             item.slot = slot;
             cameraCards.set(slot, item);
+            return item;
         }
 
         function syncCameraCards(cameras, source = captureSource) {
@@ -520,6 +521,10 @@
             [...cameraCards.entries()].forEach(([slot, item]) => {
                 const camera = desired.get(slot);
                 const nextKey = camera ? cameraStructuralKey(camera, source) : null;
+                if (!item || !item.card) {
+                    cameraCards.delete(slot);
+                    return;
+                }
                 if (!camera || item.key !== nextKey) {
                     cleanupCameraItem(item);
                     item.card.remove();
@@ -529,9 +534,12 @@
             cameras.forEach((camera, index) => {
                 const key = cameraStructuralKey(camera, source);
                 let item = cameraCards.get(camera.slot);
-                if (!item || item.key !== key) {
-                    item = createCameraCard(camera.slot);
+                if (!item || !item.card || item.key !== key) {
+                    const created = createCameraCard(camera.slot);
+                    if (!created || !created.card) return;
+                    item = created;
                     item.key = key;
+                    item.card.dataset.structuralKey = key;
                     cameraCards.set(camera.slot, item);
                 }
                 const currentAtIndex = grid.children[index];
