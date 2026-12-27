@@ -2,6 +2,8 @@
 
 import json
 import os
+import shutil
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -217,6 +219,29 @@ class HilGridTests(unittest.TestCase):
         refresh_block = page[page.index("async function refreshInventory"):page.index("setInterval(refreshInventory")]
         self.assertNotIn("innerHTML", refresh_block)
         self.assertNotIn(".src =", refresh_block.replace("img.src = streamUrlWithToken(cam)", ""))
+
+    @unittest.skipUnless(shutil.which("node"), "node runtime is not installed in this test image")
+    def test_drawer_runtime_preserves_edits_and_applies(self):
+        cam = {
+            "slot": 0, "label": "cam0", "by_path": "/dev/v4l/by-path/test-a", "usb_port": "1-1",
+            "id_path": "pci-a", "device": "/dev/video0", "port": 8080,
+            "format": "MJPEG", "encoder": "HW", "fps": 15, "resolution": "640x480",
+            "stream_url": "/cam0/stream", "ui_url": "/cam0/",
+        }
+        page = hil_grid.render_page({"updated_at": "now", "count": 1, "fps": 15, "fps_tier": "multi", "cameras": [cam]})
+        handle = tempfile.NamedTemporaryFile("w", suffix=".html", delete=False, encoding="utf-8")
+        handle.write(page)
+        handle.close()
+        try:
+            script = os.path.join(os.path.dirname(__file__), "webcam_drawer_runtime_test.js")
+            result = subprocess.run(
+                ["node", script, handle.name],
+                capture_output=True, text=True, timeout=30,
+            )
+        finally:
+            os.unlink(handle.name)
+        self.assertEqual(result.returncode, 0, msg=result.stdout + "\n" + result.stderr)
+        self.assertIn("webcam drawer runtime check OK", result.stdout)
 
 
 if __name__ == "__main__":
