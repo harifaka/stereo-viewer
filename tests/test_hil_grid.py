@@ -151,8 +151,11 @@ Camera Controls
                 mock.patch.object(hil_grid, "_run_v4l2", side_effect=fake_run):
             hil_grid.write_device_control("/dev/video0", "focus_absolute", 321)
             hil_grid.write_device_control("/dev/video0", "focus_auto", False)
-        self.assertEqual(calls[0], ["/dev/video0", "--set-ctrl=focus_auto=0,focus_absolute=321"])
-        self.assertEqual(calls[1], ["/dev/video0", "--set-ctrl=focus_auto=0"])
+        self.assertEqual(calls[0:2], [
+            ["/dev/video0", "--set-ctrl=focus_auto=0"],
+            ["/dev/video0", "--set-ctrl=focus_absolute=321"],
+        ])
+        self.assertEqual(calls[2], ["/dev/video0", "--set-ctrl=focus_auto=0"])
 
         modern_ctls = SAMPLE_CTLS
         modern = hil_grid.parse_v4l2_ctrl_output(modern_ctls)
@@ -161,7 +164,10 @@ Camera Controls
                 mock.patch.object(hil_grid.os.path, "exists", return_value=True), \
                 mock.patch.object(hil_grid, "_run_v4l2", side_effect=fake_run):
             hil_grid.write_device_control("/dev/video0", "focus_absolute", 500)
-        self.assertEqual(calls[0], ["/dev/video0", "--set-ctrl=focus_automatic_continuous=0,focus_absolute=500"])
+        self.assertEqual(calls, [
+            ["/dev/video0", "--set-ctrl=focus_automatic_continuous=0"],
+            ["/dev/video0", "--set-ctrl=focus_absolute=500"],
+        ])
         self.assertEqual([item[0] for item in hil_grid.order_focus_updates({"focus_auto": 1, "brightness": 3, "focus_absolute": 500})],
                          ["focus_absolute", "brightness", "focus_auto"])
 
